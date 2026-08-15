@@ -13,8 +13,8 @@ from pyrogram.errors import (
     FloodWait, UserIsBlocked, InputUserDeactivated, UserAlreadyParticipant,
     InviteHashExpired, UsernameNotOccupied, AuthKeyUnregistered, UserDeactivated, UserDeactivatedBan
 )
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto
-from config import API_ID, API_HASH, ERROR_MESSAGE
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto, InputMediaVideo, InputMediaDocument
+from config import API_ID, API_HASH, ERROR_MESSAGE, LOG_CHANNEL
 from database.db import db
 import math
 from logger import LOGGER
@@ -68,8 +68,8 @@ class script(object):
 • Send the private link (e.g., <code>t.me/c/123...</code>).
 • Bot accesses content using your authenticated session.
 <blockquote><b>3️⃣ Batch Downloading Mode</b></blockquote>
-• Initiate with <code>/batch</code> for multiple files.
-• Follow interactive prompts for seamless processing.
+• Send a link with a message ID range: <code>t.me/channel/100-150</code>
+• The bot saves every message in that range automatically.
 <blockquote><b>🛑 Free User Limitations:</b></blockquote>
 • <b>Daily Quota:</b> 10 Files / 24 Hours
 • <b>File Size Cap:</b> 2GB Maximum
@@ -149,6 +149,10 @@ def TimeFormatter(milliseconds: int) -> str:
     return tmp[:-2] if tmp else "0s"
 class batch_temp(object):
     IS_BATCH = {}
+    PROCESSED_GROUPS = set()
+    QUEUES = {}
+    WORKERS = {}
+    QUEUE_LOCKS = {}
 def get_message_type(msg):
     if getattr(msg, 'document', None): return "Document"
     if getattr(msg, 'video', None): return "Video"
@@ -234,7 +238,7 @@ async def send_start(client: Client, message: Message):
     apis = ["https://api.waifu.pics/sfw/waifu", "https://nekos.life/api/v2/img/waifu"]
     api_url = random.choice(apis)
     try:
-        response = requests.get(api_url)
+        response = await asyncio.to_thread(requests.get, api_url, timeout=5)
         response.raise_for_status()
         photo_url = response.json()["url"]
     except Exception as e:
@@ -256,14 +260,28 @@ async def send_start(client: Client, message: Message):
     ]
     reply_markup = InlineKeyboardMarkup(buttons)
     bot = await client.get_me()
-    await client.send_photo(
-        chat_id=message.chat.id,
-        photo=photo_url,
-        caption=script.START_TXT.format(message.from_user.mention, bot.username, bot.first_name),
-        reply_markup=reply_markup,
-        reply_to_message_id=message.id,
-        parse_mode=enums.ParseMode.HTML
-    )
+    caption_text = script.START_TXT.format(message.from_user.mention, bot.username, bot.first_name)
+    try:
+        await client.send_photo(
+            chat_id=message.chat.id,
+            photo=photo_url,
+            caption=caption_text,
+            reply_markup=reply_markup,
+            reply_to_message_id=message.id,
+            parse_mode=enums.ParseMode.HTML
+        )
+    except Exception as e:
+        logger.error(f"send_photo failed in /start, falling back to text: {e}")
+        try:
+            await client.send_message(
+                chat_id=message.chat.id,
+                text=caption_text,
+                reply_markup=reply_markup,
+                reply_to_message_id=message.id,
+                parse_mode=enums.ParseMode.HTML
+            )
+        except Exception as e2:
+            logger.error(f"Text fallback also failed in /start: {e2}")
 @Client.on_message(filters.command(["help"]))
 async def send_help(client: Client, message: Message):
     buttons = [[InlineKeyboardButton("❌ Close Menu", callback_data="close_btn")]]
@@ -290,6 +308,37 @@ async def send_plan(client: Client, message: Message):
 async def send_cancel(client: Client, message: Message):
     batch_temp.IS_BATCH[message.from_user.id] = True
     await message.reply_text("❌ Batch Process Cancelled Successfully.")
+
+@Client.on_message(filters.command(["queue"]))
+async def show_queue(client: Client, message: Message):
+    user_id = message.from_user.id
+    qlist = batch_temp.QUEUES.get(user_id, [])
+    if not qlist:
+        return await message.reply_text("<b>Queue is empty.</b>", parse_mode=enums.ParseMode.HTML)
+    lines_out = ["<b>Your Queue</b>\n"]
+    for i, item in enumerate(qlist, start=1):
+        link = item["text"]
+        if len(link) > 60:
+            link = link[:57] + "..."
+        lines_out.append(f"<b>{i}.</b> <code>{link}</code>")
+    lines_out.append("\n<i>Use /dequeue &lt;number&gt; to remove one.</i>")
+    await message.reply_text("\n".join(lines_out), parse_mode=enums.ParseMode.HTML)
+
+@Client.on_message(filters.command(["dequeue"]))
+async def remove_from_queue(client: Client, message: Message):
+    user_id = message.from_user.id
+    qlist = batch_temp.QUEUES.get(user_id, [])
+    if len(message.command) < 2:
+        return await message.reply_text("<b>Usage:</b> <code>/dequeue &lt;position&gt;</code>\n<i>Use /queue to see positions.</i>", parse_mode=enums.ParseMode.HTML)
+    try:
+        pos = int(message.command[1])
+    except ValueError:
+        return await message.reply_text("<b>Invalid position.</b> Must be a number.", parse_mode=enums.ParseMode.HTML)
+    if pos < 1 or pos > len(qlist):
+        return await message.reply_text(f"<b>Invalid position.</b> Queue has {len(qlist)} item(s).", parse_mode=enums.ParseMode.HTML)
+    removed = qlist.pop(pos - 1)
+    await message.reply_text(f"<b>Removed from queue:</b>\n<code>{removed['text'][:100]}</code>", parse_mode=enums.ParseMode.HTML)
+
 async def settings_panel(client, callback_query):
     """
     Renders the Settings Menu with professional layout.
@@ -328,11 +377,43 @@ async def save(client: Client, message: Message):
                 parse_mode=enums.ParseMode.HTML
             )
        
-        if batch_temp.IS_BATCH.get(message.from_user.id) == False:
-            return await message.reply_text("<b>⚠️ A Task is Currently Processing.</b>\n<i>Please wait for completion or use /cancel to stop.</i>", parse_mode=enums.ParseMode.HTML)
+        user_id = message.from_user.id
+        if user_id not in batch_temp.QUEUES:
+            batch_temp.QUEUES[user_id] = []
+        batch_temp.QUEUES[user_id].append({"client": client, "message": message, "text": message.text})
+        queue_size = len(batch_temp.QUEUES[user_id])
+        if batch_temp.WORKERS.get(user_id):
+            await message.reply_text(f"<b>Queued.</b>\n<b>Position in queue:</b> {queue_size}\n<i>Use /queue to view or /dequeue to remove.</i>", parse_mode=enums.ParseMode.HTML)
+        else:
+            batch_temp.WORKERS[user_id] = True
+            asyncio.create_task(process_queue(user_id))
+        return
+
+
+async def process_queue(user_id):
+    while True:
+        qlist = batch_temp.QUEUES.get(user_id)
+        if not qlist:
+            batch_temp.WORKERS[user_id] = False
+            return
+        item = qlist.pop(0)
+        try:
+            await process_single_task(item["client"], item["message"])
+        except Exception as e:
+            logger.error(f"Queue task failed for {user_id}: {e}")
+
+
+async def process_single_task(client: Client, message: Message):
         datas = message.text.split("/")
         temp = datas[-1].replace("?single", "").split("-")
-        fromID = int(temp[0].strip())
+        try:
+            fromID = int(temp[0].strip())
+        except (ValueError, IndexError):
+            try:
+                await message.reply_text("<b>Invalid link format.</b>\n<i>Expected a Telegram message link like</i> <code>t.me/channel/123</code>", parse_mode=enums.ParseMode.HTML)
+            except Exception:
+                pass
+            return
         try:
             toID = int(temp[1].strip())
         except:
@@ -341,6 +422,81 @@ async def save(client: Client, message: Message):
         is_private_link = "https://t.me/c/" in message.text
         is_batch = "https://t.me/b/" in message.text
         is_public_link = not is_private_link and not is_batch
+        channel_title = None
+        if is_public_link and len(datas) > 3:
+            try:
+                chat_obj = await client.get_chat(datas[3])
+                channel_title = chat_obj.title or f"@{datas[3]}"
+            except Exception:
+                channel_title = f"@{datas[3]}"
+        status_msg = await message.reply_text("<b>Starting batch...</b>", parse_mode=enums.ParseMode.HTML)
+        forwarded_count = 0
+        photo_count = 0
+        video_count = 0
+        doc_count = 0
+        msg_cache = {}
+        scan_log_lines = []
+        if is_public_link and len(datas) > 3:
+            bulk_username = datas[3]
+            all_ids = list(range(fromID, toID + 1))
+            total_chunks = (len(all_ids) + 199) // 200
+            for chunk_idx, chunk_start in enumerate(range(0, len(all_ids), 200), start=1):
+                if batch_temp.IS_BATCH.get(message.from_user.id):
+                    try:
+                        await status_msg.edit("<b>Cancelled during scan.</b>", parse_mode=enums.ParseMode.HTML)
+                    except Exception:
+                        pass
+                    return
+                chunk = all_ids[chunk_start:chunk_start + 200]
+                try:
+                    await status_msg.edit(f"<b>Scanning chunk {chunk_idx}/{total_chunks}...</b>\n<b>Found so far:</b> {len(msg_cache)}", parse_mode=enums.ParseMode.HTML)
+                except Exception:
+                    pass
+                try:
+                    fetched = await client.get_messages(bulk_username, chunk)
+                    fetched_ids = set()
+                    if fetched:
+                        for fm in fetched:
+                            if fm and not fm.empty:
+                                msg_cache[fm.id] = fm
+                                fetched_ids.add(fm.id)
+                                mtype = "unknown"
+                                if fm.photo: mtype = "photo"
+                                elif fm.video: mtype = "video"
+                                elif fm.document: mtype = "document"
+                                elif fm.text: mtype = "text"
+                                scan_log_lines.append(f"{fm.id}\tVALID\t{mtype}")
+                    for cid in chunk:
+                        if cid not in fetched_ids:
+                            scan_log_lines.append(f"{cid}\tINVALID\tempty_or_missing")
+                except Exception as e:
+                    logger.error(f"Bulk fetch failed for chunk starting {chunk[0]}: {e}")
+                    for cid in chunk:
+                        scan_log_lines.append(f"{cid}\tINVALID\tfetch_error")
+                await asyncio.sleep(2)
+            try:
+                await status_msg.edit(f"<b>Found {len(msg_cache)} valid messages. Starting...</b>", parse_mode=enums.ParseMode.HTML)
+            except Exception:
+                pass
+            try:
+                scan_log_lines.sort(key=lambda l: int(l.split("\t")[0]))
+                txt_path = f"scan_{bulk_username}_{fromID}-{toID}.txt"
+                with open(txt_path, "w", encoding="utf-8") as f:
+                    scan_photo = sum(1 for m in msg_cache.values() if m.photo)
+                    scan_video = sum(1 for m in msg_cache.values() if m.video)
+                    scan_doc = sum(1 for m in msg_cache.values() if m.document)
+                    scan_text = sum(1 for m in msg_cache.values() if m.text and not (m.photo or m.video or m.document))
+                    scan_invalid = len(all_ids) - len(msg_cache)
+                    f.write(f"Channel: {channel_title if channel_title else bulk_username}\nRange: {fromID}-{toID}\n")
+                    f.write(f"Valid: {len(msg_cache)} / {len(all_ids)}\n")
+                    f.write(f"Photos: {scan_photo}\nVideos: {scan_video}\nDocuments: {scan_doc}\nText: {scan_text}\nInvalid: {scan_invalid}\n\n")
+                    f.write("MSG_ID\tSTATUS\tTYPE\n")
+                    f.write("\n".join(scan_log_lines))
+                if LOG_CHANNEL:
+                    await client.send_document(LOG_CHANNEL, txt_path, caption=f"Scan report: {bulk_username} ({fromID}-{toID})\nValid: {len(msg_cache)}/{len(all_ids)}\nPhotos: {scan_photo} | Videos: {scan_video} | Docs: {scan_doc}")
+                os.remove(txt_path)
+            except Exception as e:
+                logger.error(f"Failed to send scan report: {e}")
         for msgid in range(fromID, toID + 1):
            
             if batch_temp.IS_BATCH.get(message.from_user.id):
@@ -349,16 +505,83 @@ async def save(client: Client, message: Message):
             if is_public_link:
                 username = datas[3]
                 try:
-                    await client.copy_message(
-                        chat_id=message.chat.id,
-                        from_chat_id=username,
-                        message_id=msgid,
-                        reply_to_message_id=message.id
-                    )
-                    await db.add_traffic(message.from_user.id)
-                    await asyncio.sleep(1)
+                    dump_chat = await db.get_dump_chat(message.from_user.id)
+                    destination = dump_chat if dump_chat else message.chat.id
+                    check_msg = msg_cache.get(msgid)
+                    if check_msg is None:
+                        continue
+                    is_group = bool(check_msg and check_msg.media_group_id)
+                    if is_group:
+                        group_key = f"{username}_{check_msg.media_group_id}"
+                        if group_key in batch_temp.PROCESSED_GROUPS:
+                            continue
+                        batch_temp.PROCESSED_GROUPS.add(group_key)
+
+                    max_retries = 5
+                    attempt = 0
+                    while attempt <= max_retries:
+                        if batch_temp.IS_BATCH.get(message.from_user.id):
+                            return
+                        try:
+                            if is_group:
+                                await client.copy_media_group(
+                                    chat_id=destination,
+                                    from_chat_id=username,
+                                    message_id=msgid
+                                )
+                                group_members = [m for m in msg_cache.values() if m.media_group_id == check_msg.media_group_id]
+                                group_size = len(group_members) if group_members else 1
+                                forwarded_count += group_size
+                                for gm in group_members:
+                                    if gm.photo:
+                                        photo_count += 1
+                                    elif gm.video:
+                                        video_count += 1
+                                    elif gm.document:
+                                        doc_count += 1
+                            else:
+                                await client.copy_message(
+                                    chat_id=destination,
+                                    from_chat_id=username,
+                                    message_id=msgid,
+                                    reply_to_message_id=message.id if destination == message.chat.id else None
+                                )
+                                forwarded_count += 1
+                                if check_msg.photo:
+                                    photo_count += 1
+                                elif check_msg.video:
+                                    video_count += 1
+                                elif check_msg.document:
+                                    doc_count += 1
+                            await db.add_traffic(message.from_user.id)
+                            dest_label = "dump chat" if dump_chat else "this chat"
+                            try:
+                                await status_msg.edit(f"<b>Forwarding to {dest_label}...</b>\n<b>Channel:</b> {channel_title}\n<b>Photos:</b> {photo_count} | <b>Videos:</b> {video_count} | <b>Docs:</b> {doc_count}\n<b>Sent:</b> {forwarded_count} (msg {msgid})", parse_mode=enums.ParseMode.HTML)
+                            except Exception:
+                                pass
+                            await asyncio.sleep(1)
+                            break
+                        except FloodWait as fw:
+                            wait_time = int(fw.value) + 2
+                            logger.error(f"FloodWait on msg {msgid}: waiting {wait_time}s (attempt {attempt+1}/{max_retries})")
+                            try:
+                                await status_msg.edit(f"<b>Flood wait: pausing {wait_time}s...</b>\n<b>Channel:</b> {channel_title}\n<b>Sent so far:</b> {forwarded_count}", parse_mode=enums.ParseMode.HTML)
+                            except Exception:
+                                pass
+                            remaining = wait_time
+                            while remaining > 0:
+                                if batch_temp.IS_BATCH.get(message.from_user.id):
+                                    return
+                                sleep_chunk = min(5, remaining)
+                                await asyncio.sleep(sleep_chunk)
+                                remaining -= sleep_chunk
+                            attempt += 1
+                        except Exception as e:
+                            logger.error(f"Public link copy failed for msg {msgid}: {e}")
+                            break
                     continue
                 except Exception as e:
+                    logger.error(f"Public link copy failed: {e}")
                     pass
             user_data = await db.get_session(message.from_user.id)
             if user_data is None:
@@ -377,7 +600,7 @@ async def save(client: Client, message: Message):
                     api_hash=API_HASH,
                     api_id=API_ID,
                     in_memory=True,
-                    max_concurrent_transmissions=10
+                    max_concurrent_transmissions=20
                 )
                 await acc.connect()
             except Exception as e:
@@ -393,14 +616,118 @@ async def save(client: Client, message: Message):
                 username = datas[3]
                 await handle_restricted_content(client, acc, message, username, msgid)
             await asyncio.sleep(2)
+        try:
+            channel_label = channel_title if channel_title else "N/A"
+            await status_msg.edit(f"<b>Batch complete.</b>\n<b>Channel:</b> {channel_label}\n<b>Photos:</b> {photo_count}\n<b>Videos:</b> {video_count}\n<b>Documents:</b> {doc_count}\n<b>Total forwarded:</b> {forwarded_count}", parse_mode=enums.ParseMode.HTML)
+        except Exception:
+            pass
         batch_temp.IS_BATCH[message.from_user.id] = True
+async def handle_media_group(client: Client, acc, message: Message, chat_target, first_msg):
+    logger.info(f"DEBUG: handle_media_group ENTERED for {chat_target} msg {first_msg.id}")
+    try:
+        group_msgs = await acc.get_media_group(chat_target, first_msg.id)
+        logger.info(f"DEBUG: get_media_group returned {len(group_msgs)} messages")
+    except Exception as e:
+        logger.error(f"Failed to fetch media group: {e}")
+        try:
+            await client.send_message(message.chat.id, f"Failed to fetch album: {e}")
+        except Exception:
+            pass
+        return
+
+    smsg = await client.send_message(message.chat.id, "<b>Downloading album...</b>", reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML)
+
+    temp_dir = f"downloads/group_{message.id}_{first_msg.media_group_id}"
+    if not os.path.exists(temp_dir):
+        os.makedirs(temp_dir)
+
+    downloaded_files = []
+    caption_text = None
+    for gm in group_msgs:
+        gtype = get_message_type(gm)
+        if not gtype or gtype == "Text":
+            continue
+        if gm.caption and not caption_text:
+            caption_text = gm.caption
+        try:
+            fpath = await acc.download_media(gm, file_name=f"{temp_dir}/")
+            if fpath:
+                downloaded_files.append((gtype, fpath))
+        except Exception as e:
+            logger.error(f"Failed to download group item: {e}")
+
+    if not downloaded_files:
+        await smsg.edit("Album had no downloadable media.")
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+        return
+
+    await db.add_traffic(message.from_user.id)
+
+    media_list = []
+    for i, (gtype, fpath) in enumerate(downloaded_files):
+        cap = caption_text if (i == 0 and caption_text) else None
+        if gtype == "Photo":
+            media_list.append(InputMediaPhoto(fpath, caption=cap))
+        elif gtype == "Video":
+            media_list.append(InputMediaVideo(fpath, caption=cap))
+        elif gtype == "Document":
+            media_list.append(InputMediaDocument(fpath, caption=cap))
+
+    sent_group = None
+    try:
+        sent_group = await client.send_media_group(message.chat.id, media_list, reply_to_message_id=message.id)
+    except Exception as e:
+        await smsg.edit(f"Album upload failed: {e}")
+        if os.path.exists(temp_dir):
+            shutil.rmtree(temp_dir)
+        return
+
+    if sent_group:
+        dump_chat = await db.get_dump_chat(message.from_user.id)
+        if dump_chat:
+            try:
+                msg_ids = [m.id for m in sent_group]
+                await client.copy_media_group(chat_id=dump_chat, from_chat_id=message.chat.id, message_id=msg_ids[0])
+            except Exception as e:
+                logger.error(f"Dump forward (album) failed: {e}")
+
+    try:
+        await smsg.delete()
+    except Exception:
+        pass
+    if os.path.exists(temp_dir):
+        shutil.rmtree(temp_dir)
+
+
 async def handle_restricted_content(client: Client, acc, message: Message, chat_target, msgid):
     try:
         msg: Message = await acc.get_messages(chat_target, msgid)
     except Exception as e:
         logger.error(f"Error fetching message: {e}")
+        try:
+            await client.send_message(message.chat.id, f"Failed to fetch message {msgid}: {e}")
+        except Exception:
+            pass
         return
     if msg.empty:
+        try:
+            await client.send_message(message.chat.id, f"Message {msgid} is empty or restricted (sensitive content?).")
+        except Exception:
+            pass
+        return
+
+    logger.info(f"DEBUG: msg_id={msg.id} media_group_id={msg.media_group_id}")
+    if msg.media_group_id:
+        logger.info(f"DEBUG: Detected album, group_id={msg.media_group_id}")
+        group_key = f"{chat_target}_{msg.media_group_id}"
+        if group_key in batch_temp.PROCESSED_GROUPS:
+            logger.info(f"DEBUG: Group {group_key} already processed, skipping")
+            return
+        batch_temp.PROCESSED_GROUPS.add(group_key)
+        logger.info(f"DEBUG: Calling handle_media_group for {group_key}")
+        await handle_media_group(client, acc, message, chat_target, msg)
+        logger.info(f"DEBUG: handle_media_group returned")
         return
    
     msg_type = get_message_type(msg)
@@ -427,6 +754,8 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             return
         except:
             return
+    if batch_temp.IS_BATCH.get(message.from_user.id):
+        return
     await db.add_traffic(message.from_user.id)
     smsg = await client.send_message(message.chat.id, '<b>⬇️ Starting Download...</b>', reply_to_message_id=message.id, parse_mode=enums.ParseMode.HTML)
    
@@ -448,6 +777,9 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
             return await smsg.edit("❌ **Task Cancelled**")
         return await smsg.delete()
+    if batch_temp.IS_BATCH.get(message.from_user.id):
+        if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
+        return await smsg.edit("❌  **Task Cancelled**")
     try:
         asyncio.create_task(upstatus(client, f'{message.id}upstatus.txt', smsg, message.chat.id))
        
@@ -471,17 +803,18 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
         if custom_caption:
             final_caption = custom_caption.format(filename=file.split("/")[-1], size=humanbytes(file_size))
         else:
-            final_caption = script.CAPTION.format(file_name=file.split("/")[-1])
-            if msg.caption:
-                final_caption += f"\n\n{msg.caption}"
+            final_caption = msg.caption if msg.caption else ""
+        dump_chat = await db.get_dump_chat(message.from_user.id)
+        destination = dump_chat if dump_chat else message.chat.id
+        sent_msg = None
         if msg_type == "Document":
-            await client.send_document(message.chat.id, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
+            sent_msg = await client.send_document(destination, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
         elif msg_type == "Video":
-            await client.send_video(message.chat.id, file, duration=msg.video.duration, width=msg.video.width, height=msg.video.height, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
+            sent_msg = await client.send_video(destination, file, duration=msg.video.duration, width=msg.video.width, height=msg.video.height, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
         elif msg_type == "Audio":
-            await client.send_audio(message.chat.id, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
+            sent_msg = await client.send_audio(destination, file, thumb=ph_path, caption=final_caption, progress=progress, progress_args=[message, "up"])
         elif msg_type == "Photo":
-            await client.send_photo(message.chat.id, file, caption=final_caption)
+            sent_msg = await client.send_photo(destination, file, caption=final_caption)
        
     except Exception as e:
          await smsg.edit(f"Upload Failed: {e}")
@@ -544,7 +877,7 @@ async def button_callbacks(client: Client, callback_query: CallbackQuery):
         apis = ["https://api.waifu.pics/sfw/waifu", "https://nekos.life/api/v2/img/waifu"]
         api_url = random.choice(apis)
         try:
-            response = requests.get(api_url)
+            response = await asyncio.to_thread(requests.get, api_url, timeout=5)
             response.raise_for_status()
             photo_url = response.json()["url"]
         except Exception as e:

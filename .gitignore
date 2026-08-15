@@ -1,0 +1,26 @@
+# Secrets & sessions
+.env
+*.session
+*.session-journal
+
+# Logs
+logs.txt
+*.log
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Downloads & temp
+downloads/
+*downstatus.txt
+*upstatus.txt
+
+# Backup files from editing
+*.bak
+*.pre-*
+*.debug-backup
+
+# Misc
+reboot.json
+docker.txt

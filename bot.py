@@ -41,7 +41,7 @@ class Bot(Client):
             plugins=dict(root="cantarella"),
             workers=10, 
             sleep_threshold=15,
-            max_concurrent_transmissions=5,
+            max_concurrent_transmissions=20,
             ipv6=False,
             in_memory=False,
         )
@@ -114,24 +114,36 @@ class Bot(Client):
 
     async def set_bot_commands_list(self):
         commands = [
-            BotCommand("start", "Start the bot"),
-            BotCommand("help", "Show help"),
-            BotCommand("login", "Login"),
-            BotCommand("logout", "Logout"),
-            BotCommand("cancel", "Cancel current action"),
-            BotCommand("myplan", "Check your plan"),
-            BotCommand("premium", "Premium info"),
-            BotCommand("setchat", "Set target chat"),
-            BotCommand("set_thumb", "Set thumbnail"),
-            BotCommand("view_thumb", "View thumbnail"),
-            BotCommand("del_thumb", "Delete thumbnail"),
-            BotCommand("set_caption", "Set caption"),
-            BotCommand("see_caption", "View caption"),
-            BotCommand("del_caption", "Delete caption"),
-            BotCommand("set_del_word", "Add delete word"),
-            BotCommand("rem_del_word", "Remove delete word"),
-            BotCommand("set_repl_word", "Add replace word"),
-            BotCommand("rem_repl_word", "Remove replace word"),
+            BotCommand("start", "Home & quota"),
+            BotCommand("help", "Detailed guide"),
+            BotCommand("settings", "Customize bot"),
+            BotCommand("commands", "Quick command list"),
+            BotCommand("myplan", "View your plan status"),
+            BotCommand("premium", "Premium plans & benefits"),
+            BotCommand("cancel", "Cancel current batch"),
+            BotCommand("queue", "View your queued links"),
+            BotCommand("dequeue", "Remove a link from queue"),
+            BotCommand("setchat", "Set/clear dump chat"),
+            BotCommand("set_caption", "Set custom caption"),
+            BotCommand("see_caption", "Preview your caption"),
+            BotCommand("del_caption", "Remove custom caption"),
+            BotCommand("set_thumb", "Set custom thumbnail"),
+            BotCommand("view_thumb", "Preview thumbnail"),
+            BotCommand("del_thumb", "Remove thumbnail"),
+            BotCommand("thumb_mode", "Check thumbnail status"),
+            BotCommand("set_del_word", "Add auto-delete words"),
+            BotCommand("rem_del_word", "Remove auto-delete words"),
+            BotCommand("set_repl_word", "Set word replacement"),
+            BotCommand("rem_repl_word", "Remove word replacement"),
+            BotCommand("ban", "Admin: ban a user"),
+            BotCommand("unban", "Admin: unban a user"),
+            BotCommand("broadcast", "Admin: broadcast a message"),
+            BotCommand("users", "Admin: list/export users"),
+            BotCommand("add_premium", "Admin: grant premium"),
+            BotCommand("remove_premium", "Admin: revoke premium"),
+            BotCommand("set_dump", "Admin: force-set user dump chat"),
+            BotCommand("dblink", "Admin: show DB URI"),
+            BotCommand("cmd", "Admin: refresh command menu"),
         ]
         await self.set_bot_commands(commands)
 
@@ -159,6 +171,7 @@ async def new_user_log(bot: Client, message: Message):
             pass
     
     USER_CACHE.add(user.id)
+    message.continue_propagation()
 
 @BotInstance.on_message(filters.command("cmd") & filters.user(ADMINS))
 async def update_commands(bot: Client, message: Message):

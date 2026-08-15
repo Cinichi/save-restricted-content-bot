@@ -55,3 +55,20 @@ async def manage_force_subscribe(client: Client, message: Message):
 # cantarella
 # Don't Remove Credit
 # Telegram Channel @cantarellabots
+
+# ======================================================
+# /reboot - Restart the bot process
+# ======================================================
+import sys
+import os
+
+@Client.on_message(filters.command("reboot") & filters.user(ADMINS))
+async def reboot_bot(client: Client, message: Message):
+    msg = await message.reply_text("🔄 **Rebooting bot...**")
+    try:
+        with open("reboot.json", "w") as f:
+            import json
+            json.dump({"chat_id": msg.chat.id, "message_id": msg.id}, f)
+    except Exception as e:
+        logger.error(f"[!] Failed to save reboot state: {e}")
+    os.execv(sys.executable, [sys.executable] + sys.argv)

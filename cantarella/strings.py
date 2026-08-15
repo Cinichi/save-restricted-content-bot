@@ -59,43 +59,54 @@ HELP_TXT = """<b>🚀 Welcome to cantarella Save Restricted Bot - Complete Guide
 
 COMMANDS_TXT = """<b>📜 All Available Commands</b>
 
-<b>👤 Main Commands</b>
+<b>👤 Main</b>
 <blockquote>
-/start  — Home & quota
-/help  — Detailed guide
-/settings — Customize bot
-/commands — This list
-
-/login  — Connect account
-/logout — Disconnect account
-/cancel — Stop current task
+/start — Home &amp; quota
+/help — Detailed guide
+/settings — Customize bot
+/commands — This list
+/cancel — Stop current batch
 </blockquote>
 
-<b>💎 Plan & Quota</b>
+<b>📋 Queue</b>
 <blockquote>
-/myplan — Your plan status
-/premium — Upgrade options
+/queue — View your queued links
+/dequeue &lt;number&gt; — Remove a link from queue
+</blockquote>
+
+<b>💎 Plan &amp; Quota</b>
+<blockquote>
+/myplan — Your plan status
+/premium — Upgrade options
 </blockquote>
 
 <b>📤 Dump Chat</b>
 <blockquote>
-/setchat &lt;chat_id&gt; — Set forward destination
-/setchat clear — Remove dump chat
+/setchat &lt;chat_id&gt; — Set forward destination
+/setchat clear — Remove dump chat
 </blockquote>
 
 <b>✍️ Caption</b>
 <blockquote>
-/set_caption &lt;text&gt; — Custom caption
-/see_caption — Preview caption
-/del_caption — Remove caption
+/set_caption &lt;text&gt; — Custom caption
+/see_caption — Preview caption
+/del_caption — Remove caption
 </blockquote>
 
 <b>🖼 Thumbnail</b>
 <blockquote>
-/set_thumb — Reply to photo
-/view_thumb — Preview thumbnail
-/del_thumb — Remove thumbnail
-/thumb_mode — Status
+/set_thumb — Reply to photo
+/view_thumb — Preview thumbnail
+/del_thumb — Remove thumbnail
+/thumb_mode — Status
+</blockquote>
+
+<b>🔤 Word Filters</b>
+<blockquote>
+/set_del_word &lt;words&gt; — Auto-delete words
+/rem_del_word &lt;words&gt; — Remove delete words
+/set_repl_word &lt;target&gt; &lt;replacement&gt; — Replace text
+/rem_repl_word &lt;target&gt; — Remove replacement
 </blockquote>
 
 <b>🔥 Premium = Unlimited Everything</b>

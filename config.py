@@ -8,6 +8,8 @@ Please retain this credit if you use or modify this project.
 """
 
 import os
+from dotenv import load_dotenv
+load_dotenv()
 
 
 # ==============================
