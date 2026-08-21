@@ -97,6 +97,16 @@ class Database:
     async def get_dump_chat(self, id):
         user = await self.col.find_one({'id': int(id)})
         return user.get('dump_chat', None)
+    # Tag Stats Support
+    async def save_tag_stats(self, id, target_chat_id, message_ids):
+        await self.col.update_one(
+            {'id': int(id)},
+            {'$set': {f'tag_stats.{target_chat_id}': message_ids}}
+        )
+    async def get_tag_stats(self, id, target_chat_id):
+        user = await self.col.find_one({'id': int(id)})
+        tag_stats = user.get('tag_stats', {})
+        return tag_stats.get(str(target_chat_id), None)
     # Delete/Replace Words Support
     async def set_delete_words(self, id, words):
         await self.col.update_one({'id': int(id)}, {'$addToSet': {'delete_words': {'$each': words}}})

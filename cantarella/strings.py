@@ -74,6 +74,12 @@ COMMANDS_TXT = """<b>📜 All Available Commands</b>
 /dequeue &lt;number&gt; — Remove a link from queue
 </blockquote>
 
+<b>#️⃣ Hashtag Stats</b>
+<blockquote>
+/tagstats — Post hashtag stats to dump chat
+/tagstats_refresh — Refresh hashtag stats
+</blockquote>
+
 <b>💎 Plan &amp; Quota</b>
 <blockquote>
 /myplan — Your plan status

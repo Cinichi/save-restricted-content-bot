@@ -3,6 +3,8 @@ from pyrogram import Client, filters, enums
 from pyrogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from database.db import db
 from cantarella.strings import COMMANDS_TXT
+from logger import LOGGER
+logger = LOGGER(__name__)
 # ======================================================
 # /settings - Enhanced Professional Settings Menu
 # ======================================================
@@ -97,12 +99,18 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
     # Common back/close buttons
     back_close = [[InlineKeyboardButton("⬅️ Back", callback_data="settings_back_btn"), InlineKeyboardButton("❌ Close", callback_data="close_btn")]]
     if data == "cmd_list_btn":
-        await callback_query.edit_message_text(
-            COMMANDS_TXT,
-            reply_markup=InlineKeyboardMarkup(back_close),
-            parse_mode=enums.ParseMode.HTML,
-            disable_web_page_preview=True
-        )
+        try:
+            await client.send_message(
+                callback_query.message.chat.id,
+                COMMANDS_TXT,
+                reply_markup=InlineKeyboardMarkup(back_close),
+                parse_mode=enums.ParseMode.HTML,
+                disable_web_page_preview=True
+            )
+            await callback_query.answer()
+        except Exception as e:
+            logger.error(f"Failed to send command list: {e}")
+            await callback_query.answer("Failed to load command list.", show_alert=True)
     elif data == "dump_chat_btn":
         current = await db.get_dump_chat(user_id)
         if current:

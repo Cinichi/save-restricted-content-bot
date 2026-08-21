@@ -13,10 +13,12 @@ from pyrogram.errors import (
     FloodWait, UserIsBlocked, InputUserDeactivated, UserAlreadyParticipant,
     InviteHashExpired, UsernameNotOccupied, AuthKeyUnregistered, UserDeactivated, UserDeactivatedBan
 )
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto, InputMediaVideo, InputMediaDocument
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto, InputMediaVideo, InputMediaDocument, MessageEntity
 from config import API_ID, API_HASH, ERROR_MESSAGE, LOG_CHANNEL
 from database.db import db
 import math
+import re
+from collections import Counter
 from logger import LOGGER
 logger = LOGGER(__name__)
 SUBSCRIPTION = os.environ.get('SUBSCRIPTION', 'https://graph.org/file/242b7f1b52743938d81f1.jpg')
@@ -309,6 +311,85 @@ async def send_cancel(client: Client, message: Message):
     batch_temp.IS_BATCH[message.from_user.id] = True
     await message.reply_text("❌ Batch Process Cancelled Successfully.")
 
+def build_tag_posts(tag_counter):
+    sorted_tags = tag_counter.most_common()
+    lines = [f"#{tag} {count}" for tag, count in sorted_tags]
+    posts = []
+    current_post = ""
+    for line in lines:
+        if len(current_post) + len(line) + 1 > 3800:
+            posts.append(current_post)
+            current_post = line
+        else:
+            current_post = current_post + "\n" + line if current_post else line
+    if current_post:
+        posts.append(current_post)
+    return posts, len(sorted_tags)
+
+def build_hashtag_entities(full_text):
+    entities = []
+    for match in re.finditer(r"#\w+", full_text):
+        entities.append(MessageEntity(
+            type=enums.MessageEntityType.HASHTAG,
+            offset=match.start(),
+            length=match.end() - match.start()
+        ))
+    return entities
+
+async def resolve_target_chat(message):
+    user_id = message.from_user.id
+    args = message.text.split()
+    if len(args) > 1:
+        try:
+            return int(args[1]), None
+        except ValueError:
+            return None, "Invalid chat ID."
+    dump_chat = await db.get_dump_chat(user_id)
+    if not dump_chat:
+        return None, "No dump chat set. Usage: /tagstats <chat_id>"
+    return dump_chat, None
+
+@Client.on_message(filters.command(["tagstats"]))
+async def tag_stats_cmd(client, message):
+    user_id = message.from_user.id
+    target_chat_id, err = await resolve_target_chat(message)
+    if err:
+        return await message.reply_text(err)
+    user_data = await db.get_session(user_id)
+    if user_data is None:
+        return await message.reply_text("Login required. Use /login first, since hashtag scanning needs a user account session.")
+    status_msg = await message.reply_text("Starting hashtag scan...")
+    try:
+        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
+        await acc.connect()
+    except Exception as e:
+        return await status_msg.edit(f"Login session failed: {e}")
+    try:
+        tag_counter, highest_id = await scan_hashtags(client, acc, target_chat_id, status_msg)
+    finally:
+        await acc.disconnect()
+    if tag_counter is None:
+        return
+    if not tag_counter:
+        return await status_msg.edit("No hashtags found in this chat.")
+    posts, unique_count = build_tag_posts(tag_counter)
+    sent_ids = []
+    for i, post_text in enumerate(posts):
+        header = f"Tag Stats ({i+1}/{len(posts)})\n\n"
+        full_text = header + post_text
+        entities = build_hashtag_entities(full_text)
+        try:
+            sent = await client.send_message(target_chat_id, full_text, entities=entities)
+            sent_ids.append(sent.id)
+            await asyncio.sleep(1)
+        except Exception as e:
+            logger.error(f"Failed to send tag post: {e}")
+    await db.save_tag_stats(user_id, target_chat_id, sent_ids)
+    try:
+        await status_msg.edit(f"Tag stats posted.\nUnique tags: {unique_count}\nPosts: {len(sent_ids)}")
+    except Exception:
+        pass
+
 @Client.on_message(filters.command(["queue"]))
 async def show_queue(client: Client, message: Message):
     user_id = message.from_user.id
@@ -324,6 +405,68 @@ async def show_queue(client: Client, message: Message):
     lines_out.append("\n<i>Use /dequeue &lt;number&gt; to remove one.</i>")
     await message.reply_text("\n".join(lines_out), parse_mode=enums.ParseMode.HTML)
 
+@Client.on_message(filters.command(["tagstats_refresh"]))
+async def tag_stats_refresh_cmd(client, message):
+    user_id = message.from_user.id
+    target_chat_id, err = await resolve_target_chat(message)
+    if err:
+        return await message.reply_text(err)
+    existing_ids = await db.get_tag_stats(user_id, target_chat_id)
+    if not existing_ids:
+        return await message.reply_text("No existing tag stats found. Run /tagstats first.")
+    user_data = await db.get_session(user_id)
+    if user_data is None:
+        return await message.reply_text("Login required. Use /login first, since hashtag scanning needs a user account session.")
+    status_msg = await message.reply_text("Refreshing hashtag scan...")
+    try:
+        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
+        await acc.connect()
+    except Exception as e:
+        return await status_msg.edit(f"Login session failed: {e}")
+    try:
+        tag_counter, highest_id = await scan_hashtags(client, acc, target_chat_id, status_msg)
+    finally:
+        await acc.disconnect()
+    if tag_counter is None:
+        return
+    if not tag_counter:
+        return await status_msg.edit("No hashtags found in this chat.")
+    posts, unique_count = build_tag_posts(tag_counter)
+    sent_ids = []
+    for i, post_text in enumerate(posts):
+        header = f"Tag Stats ({i+1}/{len(posts)})\n\n"
+        full_text = header + post_text
+        entities = build_hashtag_entities(full_text)
+        if i < len(existing_ids):
+            try:
+                await client.edit_message_text(target_chat_id, existing_ids[i], full_text, entities=entities)
+                sent_ids.append(existing_ids[i])
+            except Exception as e:
+                logger.error(f"Failed to edit tag post: {e}")
+                try:
+                    sent = await client.send_message(target_chat_id, full_text, entities=entities)
+                    sent_ids.append(sent.id)
+                except Exception as e2:
+                    logger.error(f"Failed to send replacement: {e2}")
+        else:
+            try:
+                sent = await client.send_message(target_chat_id, full_text, entities=entities)
+                sent_ids.append(sent.id)
+            except Exception as e:
+                logger.error(f"Failed to send new tag post: {e}")
+        await asyncio.sleep(1)
+    if len(existing_ids) > len(posts):
+        for stale_id in existing_ids[len(posts):]:
+            try:
+                await client.edit_message_text(target_chat_id, stale_id, "(No longer active)")
+            except Exception:
+                pass
+    await db.save_tag_stats(user_id, target_chat_id, sent_ids)
+    try:
+        await status_msg.edit(f"Tag stats refreshed.\nUnique tags: {unique_count}\nPosts: {len(sent_ids)}")
+    except Exception:
+        pass
+
 @Client.on_message(filters.command(["dequeue"]))
 async def remove_from_queue(client: Client, message: Message):
     user_id = message.from_user.id
@@ -338,6 +481,41 @@ async def remove_from_queue(client: Client, message: Message):
         return await message.reply_text(f"<b>Invalid position.</b> Queue has {len(qlist)} item(s).", parse_mode=enums.ParseMode.HTML)
     removed = qlist.pop(pos - 1)
     await message.reply_text(f"<b>Removed from queue:</b>\n<code>{removed['text'][:100]}</code>", parse_mode=enums.ParseMode.HTML)
+
+async def scan_hashtags(client, acc, target_chat_id, status_msg):
+    try:
+        latest = None
+        async for m in acc.get_chat_history(target_chat_id, limit=1):
+            latest = m
+        if not latest:
+            await status_msg.edit("Could not find any messages in that chat.")
+            return None, None
+        highest_id = latest.id
+    except Exception as e:
+        await status_msg.edit(f"Failed to access chat: {e}")
+        return None, None
+    tag_counter = Counter()
+    all_ids = list(range(1, highest_id + 1))
+    total_chunks = (len(all_ids) + 199) // 200
+    for chunk_idx, chunk_start in enumerate(range(0, len(all_ids), 200), start=1):
+        chunk = all_ids[chunk_start:chunk_start + 200]
+        try:
+            await status_msg.edit(f"Scanning chunk {chunk_idx}/{total_chunks}...")
+        except Exception:
+            pass
+        try:
+            fetched = await acc.get_messages(target_chat_id, chunk)
+            if fetched:
+                for fm in fetched:
+                    if fm and not fm.empty:
+                        text_content = fm.caption or fm.text or ""
+                        tags = re.findall(r"#(\w+)", text_content)
+                        for t in tags:
+                            tag_counter[t.lower()] += 1
+        except Exception as e:
+            logger.error(f"Tag scan failed: {e}")
+        await asyncio.sleep(2)
+    return tag_counter, highest_id
 
 async def settings_panel(client, callback_query):
     """

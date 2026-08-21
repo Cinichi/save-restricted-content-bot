@@ -123,6 +123,8 @@ class Bot(Client):
             BotCommand("cancel", "Cancel current batch"),
             BotCommand("queue", "View your queued links"),
             BotCommand("dequeue", "Remove a link from queue"),
+            BotCommand("tagstats", "Post hashtag stats to dump chat"),
+            BotCommand("tagstats_refresh", "Refresh hashtag stats"),
             BotCommand("setchat", "Set/clear dump chat"),
             BotCommand("set_caption", "Set custom caption"),
             BotCommand("see_caption", "Preview your caption"),
