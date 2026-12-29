@@ -36,27 +36,28 @@
 <summary><b>📦 Core Features</b></summary>
 
 - **Save Restricted Content** — Download text, photos, videos, audio, documents, and media albums from public or private/restricted channels.
-- **Batch & Queue System** — Bulk download message ranges (`t.me/channel/100-150`) and queue multiple links with `/queue` and `/dequeue`.
+- **Batch & Queue System** — Bulk download message ranges (`t.me/channel/100-150`, including reversed ranges), reuse one session per batch, and manage links with `/queue`, `/dequeue`, `/cancel`, and `/cancelall`.
+- **Reliable Cancellation** — `/cancel` cleanly aborts active downloads, uploads, albums, FloodWait pauses, hashtag scans, and login flows; `/cancelall` (`/clearqueue`) stops the active task and clears the queue.
 - **User Login** — Login securely with `/login` for private/restricted channel access.
 - **FloodWait Auto-Retry** — Automatically pauses and retries on Telegram rate limits.
 
 ### ⚙️ Customization & Utilities
 
-- **Dump Chat Routing** — Auto-forward saved files to a target channel/group (`/setchat`).
+- **Dump Chat Routing** — Auto-forward saved files to a target channel/group (`/setchat` / `/setchat clear`).
 - **Custom Captions & Thumbnails** — Supports `{filename}` and `{size}` placeholders (`/set_caption`, `/set_thumb`).
-- **Word Filters** — Configure auto-delete and replacement rules (`/set_del_word`, `/set_repl_word`).
+- **Word Filters** — Auto-delete and replace words across captions, text messages, and filenames (`/set_del_word`, `/set_repl_word`).
 - **Hashtag Stats** — Scan a chat/dump channel and post or refresh `#tag` counts (`/tagstats`, `/tagstats_refresh`).
 
 ### 💎 Premium System
 
-- Free tier limits (10 saves/24h, 2GB max file size) and unlimited premium plans
+- Enforced free tier limits (10 saves/24h per item, 2GB max file size) and timed or permanent premium plans with automatic expiry checks
 - Admin-controlled premium access (`/add_premium`, `/remove_premium`)
 
 ### 👑 Admin Tools
 
-- Broadcast messages with delivery stats (`/broadcast`)
-- Ban / Unban users (`/ban`, `/unban`)
-- Export user list (`/users`), force-set dump chats (`/set_dump`), and reboot (`/reboot`)
+- Broadcast messages with delivery stats & FloodWait protection (`/broadcast`)
+- Enforced Ban / Unban users (`/ban`, `/unban`)
+- Export user list (`/users`), force-set dump chats (`/set_dump`), and reboot with restart confirmation (`/reboot`)
 
 ### 🧠 Persistent Storage
 
@@ -157,7 +158,8 @@ docker run -d --env-file .env save-restricted-bot
 | `/commands`           | Quick command list                  |
 | `/login`              | Login to your Telegram account      |
 | `/logout`             | Logout from your account            |
-| `/cancel`             | Cancel current batch / login        |
+| `/cancel`                    | Cancel current batch, scan, or login     |
+| `/cancelall` / `/clearqueue` | Cancel active task and clear the queue   |
 | `/queue`              | View your queued links              |
 | `/dequeue <number>`   | Remove a link from the queue        |
 | `/tagstats`           | Post hashtag stats to dump chat     |
