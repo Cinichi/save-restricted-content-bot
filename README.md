@@ -23,7 +23,7 @@
 
 <p align="center">
   <a href="#-features"><img src="https://img.shields.io/badge/Features-View-blue?style=for-the-badge"></a>
-  <a href="#-deployment"><img src="https://img.shields.io/badge/Deployment-Setup-green?style=for-the-badge"></a>
+  <a href="#-deployment-tutorial"><img src="https://img.shields.io/badge/Deployment-Tutorial-green?style=for-the-badge"></a>
   <a href="#-commands"><img src="https://img.shields.io/badge/Commands-List-orange?style=for-the-badge"></a>
   <a href="#-support"><img src="https://img.shields.io/badge/Support-Telegram-blue?style=for-the-badge&logo=telegram"></a>
 </p>
@@ -71,75 +71,144 @@
 
 ---
 
-# 🛠 Deployment
+# 🛠 Deployment Tutorial
 
-## ✅ Prerequisites
+## 1. Prerequisites & Credentials
 
-- Python **3.10+** (configured for **3.12.9** in `runtime.txt`)
-- MongoDB Database
-- Telegram API ID & Hash
-- Bot Token
+Before deploying, gather the following:
+
+1. **Python 3.10+** (configured for **3.12.9** in `runtime.txt`) or **Docker**
+2. **Telegram `API_ID` & `API_HASH`** — Sign in at [my.telegram.org](https://my.telegram.org) → **API development tools** → create an app.
+3. **Telegram `BOT_TOKEN`** — Message [@BotFather](https://t.me/BotFather) → `/newbot` → copy the token.
+4. **MongoDB `DB_URI`** — Create a free cluster on [MongoDB Atlas](https://www.mongodb.com/atlas), add a database user, allow network access (`0.0.0.0/0` for cloud hosts), and copy the connection string (`mongodb+srv://...`).
+5. **`ADMINS` User ID** — Message [@userinfobot](https://t.me/userinfobot) (or similar) to get your numeric Telegram user ID.
+6. **`LOG_CHANNEL` ID** — Create a private channel, add your bot as an **Administrator**, and get its `-100...` ID (forward a channel message to `@userinfobot` or `@JsonDumpBot`).
 
 ---
 
-## ⚙️ Environment Variables
+## 2. Environment Variables
 
-<details>
-<summary><b>Click to Expand</b></summary>
+<details open>
+<summary><b>Required & Optional Variables</b></summary>
 
-| Variable        | Description                                            |
-| --------------- | ------------------------------------------------------ |
-| `BOT_TOKEN`     | Telegram Bot Token from BotFather                      |
-| `API_ID`        | Telegram API ID                                        |
-| `API_HASH`      | Telegram API Hash                                      |
-| `ADMINS`        | Comma-separated Admin User IDs                         |
-| `DB_URI`        | MongoDB Connection String                              |
-| `DB_NAME`       | Database Name (default: `SaveRestricted2`)             |
-| `LOG_CHANNEL`   | Channel ID for logging users, scans, and startup info  |
-| `ERROR_MESSAGE` | Send error messages to users (default: `True`)         |
-| `SUBSCRIPTION`  | Optional image URL for premium/subscription prompts    |
-| `UPI_ID`        | Optional UPI ID displayed on payment screens           |
-| `QR_CODE`       | Optional payment QR image URL                          |
-| `PORT`          | HTTP port for the keep-alive server (default: `8080`)  |
+| Variable        | Required | Default           | Description                                                    |
+| --------------- | -------- | ----------------- | -------------------------------------------------------------- |
+| `BOT_TOKEN`     | Yes      | —                 | Telegram Bot Token from `@BotFather`                           |
+| `API_ID`        | Yes      | —                 | Telegram API ID from `my.telegram.org`                         |
+| `API_HASH`      | Yes      | —                 | Telegram API Hash from `my.telegram.org`                       |
+| `DB_URI`        | Yes      | —                 | MongoDB connection string                                      |
+| `ADMINS`        | Yes      | —                 | Comma-separated numeric admin user IDs (e.g. `123456,789012`)  |
+| `LOG_CHANNEL`   | Yes      | `0`               | Private log channel ID (`-100...`) with bot as admin           |
+| `DB_NAME`       | No       | `SaveRestricted2` | MongoDB database name                                          |
+| `ERROR_MESSAGE` | No       | `True`            | Send error messages to users (`True` / `False`)                |
+| `SUBSCRIPTION`  | No       | Default image URL | Image URL shown on limit/premium screens                       |
+| `UPI_ID`        | No       | —                 | UPI ID displayed on payment screens                            |
+| `QR_CODE`       | No       | Default image URL | QR code image URL displayed on payment screens                 |
+| `PORT`          | No       | `8080`            | HTTP port for `keep_alive.py` health endpoint (`/`)            |
 
 </details>
 
+Create a `.env` file in the project root (for local/Docker runs):
+
+```env
+BOT_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
+API_ID=12345678
+API_HASH=0123456789abcdef0123456789abcdef
+ADMINS=123456789
+DB_URI=mongodb+srv://user:password@cluster.mongodb.net/?retryWrites=true&w=majority
+DB_NAME=SaveRestricted2
+LOG_CHANNEL=-1001234567890
+ERROR_MESSAGE=True
+PORT=8080
+```
+
 ---
 
-## 💻 Local Setup
+## 3. Local or VPS Setup
 
 <details open>
-<summary><b>Installation Steps</b></summary>
+<summary><b>Step-by-Step Installation</b></summary>
 
-### Clone the repository
+### 1) Clone the repository
 
 ```bash
 git clone https://github.com/Cinichi/save-restricted-content-bot.git
 cd save-restricted-content-bot
 ```
 
-### Install dependencies
+### 2) Create a virtual environment & install dependencies
 
 ```bash
-pip install -r requirements.txt
+python3 -m venv venv
+source venv/bin/activate   # On Windows: venv\Scripts\activate
+pip install --upgrade pip
+pip install -r requirements.txt python-dotenv
 ```
 
-### Run the bot
+> **Note:** `config.py` imports `python-dotenv`, so include `python-dotenv` alongside `requirements.txt`.
+
+### 3) Configure `.env` and start the bot
 
 ```bash
-python bot.py
+python3 bot.py
+```
+
+### 4) Keep running in background on a Linux VPS (optional)
+
+Using `tmux`:
+
+```bash
+tmux new -s savebot
+source venv/bin/activate && python3 bot.py
+# Press Ctrl+B then D to detach; reattach later with: tmux attach -t savebot
 ```
 
 </details>
 
 ---
 
-## 🐳 Docker
+## 4. Docker Deployment
+
+1. Make sure `.env` is configured in the repository root.
+2. Build and run the container:
 
 ```bash
 docker build -t save-restricted-bot .
-docker run -d --env-file .env save-restricted-bot
+docker run -d \
+  --name save-restricted-bot \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  --env-file .env \
+  save-restricted-bot
 ```
+
+3. View live logs:
+
+```bash
+docker logs -f save-restricted-bot
+```
+
+---
+
+## 5. Cloud PaaS (Render / Heroku / Railway / Koyeb)
+
+- **Render (Web Service):**
+  1. Connect your GitHub repository (`Cinichi/save-restricted-content-bot`).
+  2. Set **Environment** to `Python 3` (uses `runtime.txt`) or `Docker` (uses `Dockerfile`).
+  3. Set **Build Command** to `pip install -r requirements.txt python-dotenv` and **Start Command** to `python3 bot.py`.
+  4. Add all required **Environment Variables** from Section 2.
+  5. `keep_alive.py` automatically serves `200 OK` on `/` using `PORT` (default `8080`), which satisfies health checks and works with UptimeRobot.
+- **Heroku / Worker Dynos:**
+  - `Procfile` defines `worker: python3 bot.py`. Scale the `worker` dyno to `1` after adding your Config Vars.
+
+---
+
+## 6. Post-Deploy Verification
+
+1. Check your `LOG_CHANNEL` for the `🤖 Bot Successfully Started` message.
+2. Open your bot in Telegram and send `/start`.
+3. As an admin, send `/cmd` to sync the Telegram command menu.
+4. To save from private/restricted channels, run `/login` and follow the phone/OTP prompt.
 
 ---
 
