@@ -91,6 +91,21 @@ async def set_dump_chat(client: Client, message: Message):
 # ======================================================
 # Callbacks - Full Settings Navigation
 # ======================================================
+async def _edit_settings_panel(callback_query: CallbackQuery, text: str, reply_markup: InlineKeyboardMarkup):
+    msg = callback_query.message
+    if msg and (msg.photo or msg.video or msg.document or msg.animation):
+        await callback_query.edit_message_caption(
+            caption=text,
+            reply_markup=reply_markup,
+            parse_mode=enums.ParseMode.HTML
+        )
+    else:
+        await callback_query.edit_message_text(
+            text,
+            reply_markup=reply_markup,
+            parse_mode=enums.ParseMode.HTML
+        )
+
 @Client.on_callback_query(filters.regex("^(cmd_list_btn|dump_chat_btn|thumb_btn|caption_btn|user_stats_btn|settings_back_btn|close_btn)$"))
 async def settings_callbacks(client: Client, callback_query: CallbackQuery):
     data = callback_query.data
@@ -108,16 +123,18 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
                 disable_web_page_preview=True
             )
             await callback_query.answer()
+            return
         except Exception as e:
             logger.error(f"Failed to send command list: {e}")
             await callback_query.answer("Failed to load command list.", show_alert=True)
+            return
     elif data == "dump_chat_btn":
         current = await db.get_dump_chat(user_id)
         if current:
             try:
                 chat = await client.get_chat(current)
                 title = chat.title or "Private Chat"
-            except:
+            except Exception:
                 title = "Unknown (Inaccessible)"
             text = (
                 f"<b>🗑 Current Dump Chat</b>\n\n"
@@ -132,27 +149,30 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
                 "<i>Saved files appear only in this chat.</i>\n"
                 "<i>Use /setchat &lt;chat_id&gt; to enable forwarding.</i>"
             )
-        await callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(back_close), parse_mode=enums.ParseMode.HTML)
+        await _edit_settings_panel(callback_query, text, InlineKeyboardMarkup(back_close))
     elif data == "thumb_btn":
         thumb = await db.get_thumbnail(user_id)
-        if thumb and os.path.exists(thumb):
-            await callback_query.message.reply_photo(
-                thumb,
-                caption="<b>🖼 Your Current Custom Thumbnail</b>\n\n<i>Send a new photo to update • /del_thumb to remove</i>",
-                parse_mode=enums.ParseMode.HTML
-            )
-            await callback_query.answer("Thumbnail preview sent below 👇")
-        else:
-            await callback_query.edit_message_text(
-                "<b>🖼 No Custom Thumbnail Set</b>\n\n"
-                "<i>Send a photo to set as default thumbnail for uploads.</i>",
-                reply_markup=InlineKeyboardMarkup(back_close),
-                parse_mode=enums.ParseMode.HTML
-            )
+        if thumb:
+            try:
+                await callback_query.message.reply_photo(
+                    thumb,
+                    caption="<b>🖼 Your Current Custom Thumbnail</b>\n\n<i>Send a new photo to update • /del_thumb to remove</i>",
+                    parse_mode=enums.ParseMode.HTML
+                )
+                await callback_query.answer("Thumbnail preview sent below 👇")
+                return
+            except Exception:
+                pass
+        await _edit_settings_panel(
+            callback_query,
+            "<b>🖼 No Custom Thumbnail Set</b>\n\n"
+            "<i>Reply to a photo with /set_thumb to set default thumbnail for uploads.</i>",
+            InlineKeyboardMarkup(back_close)
+        )
     elif data == "caption_btn":
         caption = await db.get_caption(user_id)
         if caption:
-            preview = caption.format(filename="Video_File_2024.mp4", size="1.2 GB")
+            preview = caption.replace("{filename}", "Video_File_2024.mp4").replace("{size}", "1.2 GB")
             text = (
                 f"<b>📝 Current Custom Caption</b>\n\n"
                 f"<code>{caption}</code>\n\n"
@@ -166,11 +186,11 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
                 "<i>Use /set_caption &lt;text&gt; to set one.</i>\n"
                 "<i>Supports {filename} and {size} placeholders.</i>"
             )
-        await callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(back_close), parse_mode=enums.ParseMode.HTML)
+        await _edit_settings_panel(callback_query, text, InlineKeyboardMarkup(back_close))
     elif data == "user_stats_btn":
         # Fetch real stats from DB
         is_premium = await db.check_premium(user_id)
-        user_data = await db.col.find_one({'id': int(user_id)})
+        user_data = await db.col.find_one({'id': int(user_id)}) or {}
        
         if is_premium:
             limit_text = "♾️ Unlimited"
@@ -188,7 +208,7 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
             f"<b>Today's Usage:</b> <code>{usage_text}</code>\n\n"
             f"<i>Upgrade to Premium for unlimited downloads!</i>"
         )
-        await callback_query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(back_close), parse_mode=enums.ParseMode.HTML)
+        await _edit_settings_panel(callback_query, text, InlineKeyboardMarkup(back_close))
     elif data == "settings_back_btn":
         # Re-render main menu
         is_premium = await db.check_premium(user_id)
@@ -213,7 +233,7 @@ async def settings_callbacks(client: Client, callback_query: CallbackQuery):
             f"<i>Select an option below to customize your experience.</i>"
         )
        
-        await callback_query.edit_message_text(text, reply_markup=buttons, parse_mode=enums.ParseMode.HTML)
+        await _edit_settings_panel(callback_query, text, buttons)
     elif data == "close_btn":
         await callback_query.message.delete()
     await callback_query.answer()

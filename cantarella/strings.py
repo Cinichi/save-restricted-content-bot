@@ -66,6 +66,7 @@ COMMANDS_TXT = """<b>📜 All Available Commands</b>
 /settings — Customize bot
 /commands — This list
 /cancel — Stop current batch
+/cancelall — Stop batch &amp; clear queue
 </blockquote>
 
 <b>📋 Queue</b>

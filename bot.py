@@ -102,12 +102,30 @@ class Bot(Client):
         except Exception as e:
             logger.error(f"Failed to send startup log: {e}")
 
+        if os.path.exists("reboot.json"):
+            try:
+                import json
+                with open("reboot.json", "r", encoding="utf-8") as f:
+                    reboot_info = json.load(f)
+                await self.edit_message_text(
+                    reboot_info["chat_id"],
+                    reboot_info["message_id"],
+                    "✅ **Bot restarted successfully!**"
+                )
+            except Exception as e:
+                logger.error(f"Failed to update reboot status message: {e}")
+            finally:
+                try:
+                    os.remove("reboot.json")
+                except Exception:
+                    pass
+
         await self.set_bot_commands_list()
 
     async def stop(self, *args):
         try:
             await self.send_message(LOG_CHANNEL, "<b><i>❌ Bot is going Offline</i></b>")
-        except:
+        except Exception:
             pass
         await asyncio.shield(super().stop())
         logger.info("Bot stopped cleanly")
@@ -121,6 +139,7 @@ class Bot(Client):
             BotCommand("myplan", "View your plan status"),
             BotCommand("premium", "Premium plans & benefits"),
             BotCommand("cancel", "Cancel current batch"),
+            BotCommand("cancelall", "Cancel batch & clear queue"),
             BotCommand("queue", "View your queued links"),
             BotCommand("dequeue", "Remove a link from queue"),
             BotCommand("tagstats", "Post hashtag stats to dump chat"),
@@ -154,25 +173,34 @@ BotInstance = Bot()
 @BotInstance.on_message(filters.private & filters.incoming, group=-1)
 async def new_user_log(bot: Client, message: Message):
     user = message.from_user
-    if not user or user.id in USER_CACHE:
+    if not user:
         return
 
-    if not await db.is_user_exist(user.id):
-        await db.add_user(user.id, user.first_name)
-        
-        now = datetime.datetime.now(IST)
-        log_text = (
-            f"<b>#NewUser 👤</b>\n"
-            f"<b>User:</b> {user.mention}\n"
-            f"<b>ID:</b> <code>{user.id}</code>\n"
-            f"<b>Time:</b> {now.strftime('%I:%M %p')} IST"
-        )
+    if user.id not in USER_CACHE:
+        if not await db.is_user_exist(user.id):
+            await db.add_user(user.id, user.first_name)
+            
+            now = datetime.datetime.now(IST)
+            log_text = (
+                f"<b>#NewUser 👤</b>\n"
+                f"<b>User:</b> {user.mention}\n"
+                f"<b>ID:</b> <code>{user.id}</code>\n"
+                f"<b>Time:</b> {now.strftime('%I:%M %p')} IST"
+            )
+            try:
+                await bot.send_message(LOG_CHANNEL, log_text)
+            except Exception:
+                pass
+        USER_CACHE.add(user.id)
+
+    if user.id not in ADMINS and await db.is_banned(user.id):
         try:
-            await bot.send_message(LOG_CHANNEL, log_text)
-        except:
+            await message.reply_text("🚫 You are banned from using this bot.")
+        except Exception:
             pass
-    
-    USER_CACHE.add(user.id)
+        message.stop_propagation()
+        return
+
     message.continue_propagation()
 
 @BotInstance.on_message(filters.command("cmd") & filters.user(ADMINS))

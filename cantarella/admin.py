@@ -6,6 +6,9 @@ from pyrogram import Client, filters
 from pyrogram.types import Message
 from database.db import db
 from config import ADMINS, DB_URI
+from logger import LOGGER
+
+logger = LOGGER(__name__)
 
 @Client.on_message(filters.command("ban") & filters.user(ADMINS))
 async def ban(client: Client, message: Message):

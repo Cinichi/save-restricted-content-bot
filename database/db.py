@@ -11,11 +11,12 @@ class Database:
         self.col = self.db.users
     def new_user(self, id, name):
         return dict(
-            id = id,
+            id = int(id),
             name = name,
             session = None,
             daily_usage = 0, # Added: Track saves
-            limit_reset_time = None # Added: Track 24h reset time
+            limit_reset_time = None, # Added: Track 24h reset time
+            total_saves = 0
         )
    
     async def add_user(self, id, name):
@@ -39,13 +40,13 @@ class Database:
         await self.col.update_one({'id': int(id)}, {'$set': {'session': session}})
     async def get_session(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('session')
+        return user.get('session') if user else None
     # Caption Support
     async def set_caption(self, id, caption):
         await self.col.update_one({'id': int(id)}, {'$set': {'caption': caption}})
     async def get_caption(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('caption', None)
+        return user.get('caption', None) if user else None
     async def del_caption(self, id):
         await self.col.update_one({'id': int(id)}, {'$unset': {'caption': ""}})
     # Thumbnail Support
@@ -53,7 +54,7 @@ class Database:
         await self.col.update_one({'id': int(id)}, {'$set': {'thumbnail': thumbnail}})
     async def get_thumbnail(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('thumbnail', None)
+        return user.get('thumbnail', None) if user else None
     async def del_thumbnail(self, id):
         await self.col.update_one({'id': int(id)}, {'$unset': {'thumbnail': ""}})
     # cantarella / Modified by You
@@ -74,29 +75,52 @@ class Database:
     async def remove_premium(self, id):
         await self.col.update_one({'id': int(id)}, {'$set': {'is_premium': False, 'premium_expiry': None}})
         logger.info(f"User {id} removed from premium")
+    def _is_expiry_active(self, expiry):
+        if expiry is None:
+            return True
+        try:
+            if isinstance(expiry, datetime.datetime):
+                return datetime.datetime.now() <= expiry
+            if isinstance(expiry, datetime.date):
+                return datetime.date.today() <= expiry
+            exp_str = str(expiry).strip()
+            if len(exp_str) <= 10:
+                exp_date = datetime.date.fromisoformat(exp_str)
+                return datetime.date.today() <= exp_date
+            exp_dt = datetime.datetime.fromisoformat(exp_str)
+            return datetime.datetime.now() <= exp_dt
+        except Exception:
+            return True
     async def check_premium(self, id):
         user = await self.col.find_one({'id': int(id)})
         if user and user.get('is_premium'):
-            return user.get('premium_expiry')
+            expiry = user.get('premium_expiry')
+            if not self._is_expiry_active(expiry):
+                await self.remove_premium(id)
+                return None
+            return expiry if expiry is not None else True
         return None
     async def get_premium_users(self):
         return self.col.find({'is_premium': True})
     # Ban Support
     async def ban_user(self, id):
-        await self.col.update_one({'id': int(id)}, {'$set': {'is_banned': True}})
+        await self.col.update_one({'id': int(id)}, {'$set': {'is_banned': True}}, upsert=True)
         logger.warning(f"User banned: {id}")
     async def unban_user(self, id):
         await self.col.update_one({'id': int(id)}, {'$set': {'is_banned': False}})
         logger.info(f"User unbanned: {id}")
     async def is_banned(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('is_banned', False)
+        return bool(user.get('is_banned', False)) if user else False
     # Dump Chat Support
     async def set_dump_chat(self, id, chat_id):
-        await self.col.update_one({'id': int(id)}, {'$set': {'dump_chat': int(chat_id)}})
+        if chat_id is None:
+            await self.col.update_one({'id': int(id)}, {'$unset': {'dump_chat': ""}})
+        else:
+            await self.col.update_one({'id': int(id)}, {'$set': {'dump_chat': int(chat_id)}})
     async def get_dump_chat(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('dump_chat', None)
+        return user.get('dump_chat', None) if user else None
     # Tag Stats Support
     async def save_tag_stats(self, id, target_chat_id, message_ids):
         await self.col.update_one(
@@ -105,6 +129,8 @@ class Database:
         )
     async def get_tag_stats(self, id, target_chat_id):
         user = await self.col.find_one({'id': int(id)})
+        if not user:
+            return None
         tag_stats = user.get('tag_stats', {})
         return tag_stats.get(str(target_chat_id), None)
     # Delete/Replace Words Support
@@ -112,19 +138,21 @@ class Database:
         await self.col.update_one({'id': int(id)}, {'$addToSet': {'delete_words': {'$each': words}}})
     async def get_delete_words(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('delete_words', [])
+        return user.get('delete_words', []) if user else []
     async def remove_delete_words(self, id, words):
         await self.col.update_one({'id': int(id)}, {'$pull': {'delete_words': {'$in': words}}})
     async def set_replace_words(self, id, repl_dict):
         user = await self.col.find_one({'id': int(id)})
-        current_repl = user.get('replace_words', {})
+        current_repl = user.get('replace_words', {}) if user else {}
         current_repl.update(repl_dict)
         await self.col.update_one({'id': int(id)}, {'$set': {'replace_words': current_repl}})
     async def get_replace_words(self, id):
         user = await self.col.find_one({'id': int(id)})
-        return user.get('replace_words', {})
+        return user.get('replace_words', {}) if user else {}
     async def remove_replace_words(self, id, words):
         user = await self.col.find_one({'id': int(id)})
+        if not user:
+            return
         current_repl = user.get('replace_words', {})
         for w in words:
             current_repl.pop(w, None)
@@ -141,9 +169,11 @@ class Database:
         if not user:
             return False # Should be added via add_user, but safe fallback
        
-        # 1. Premium Check: Always allowed
+        # 1. Premium Check: Always allowed (enforce expiry)
         if user.get('is_premium'):
-            return False
+            if self._is_expiry_active(user.get('premium_expiry')):
+                return False
+            await self.remove_premium(id)
         # 2. Check Time Reset
         now = datetime.datetime.now()
         reset_time = user.get('limit_reset_time')
@@ -167,23 +197,26 @@ class Database:
         If it's the first save of the cycle, sets the 24h timer.
         """
         user = await self.col.find_one({'id': int(id)})
+        if not user:
+            return
        
-        # If premium, do nothing or track stats if you want (currently strictly for limit logic)
-        if user.get('is_premium'):
+        # If premium, still track lifetime total_saves without counting against daily quota
+        if user.get('is_premium') and self._is_expiry_active(user.get('premium_expiry')):
+            await self.col.update_one({'id': int(id)}, {'$inc': {'total_saves': 1}})
             return
         now = datetime.datetime.now()
         reset_time = user.get('limit_reset_time')
         # Logic: If timer is not running (None), start it for 24 hours from NOW.
-        if reset_time is None:
+        if reset_time is None or now >= reset_time:
             new_reset_time = now + datetime.timedelta(hours=24)
             await self.col.update_one(
                 {'id': int(id)},
-                {'$set': {'daily_usage': 1, 'limit_reset_time': new_reset_time}}
+                {'$set': {'daily_usage': 1, 'limit_reset_time': new_reset_time}, '$inc': {'total_saves': 1}}
             )
         else:
             # Just increment
             await self.col.update_one(
                 {'id': int(id)},
-                {'$inc': {'daily_usage': 1}}
+                {'$inc': {'daily_usage': 1, 'total_saves': 1}}
             )
 db = Database(DB_URI, DB_NAME)

@@ -41,6 +41,18 @@ async def broadcast_messages(user_id, message):
         logger.error(f"[!] Broadcast error for {user_id}: {e}")
         return False, "Error"
 
+async def _safe_edit(msg, text):
+    try:
+        await msg.edit(text)
+    except FloodWait as fw:
+        await asyncio.sleep(int(fw.value) + 1)
+        try:
+            await msg.edit(text)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
 # ---------------------------------------------------
 # /broadcast command
 # ---------------------------------------------------
@@ -86,7 +98,8 @@ async def broadcast_command(bot: Client, message: Message):
 # Telegram Channel @cantarellabots
 
             if done % 20 == 0:
-                await sts.edit(
+                await _safe_edit(
+                    sts,
                     f"**__Broadcast In Progress:__**\n\n"
                     f"**👥 Total Users:** {total_users}\n"
                     f"**💫 Completed:** {done} / {total_users}\n"
@@ -98,7 +111,8 @@ async def broadcast_command(bot: Client, message: Message):
             done += 1
             failed += 1
             if done % 20 == 0:
-                await sts.edit(
+                await _safe_edit(
+                    sts,
                     f"**__Broadcast In Progress:__**\n\n"
                     f"**👥 Total Users:** {total_users}\n"
                     f"**💫 Completed:** {done} / {total_users}\n"
@@ -108,7 +122,8 @@ async def broadcast_command(bot: Client, message: Message):
                 )
 
     time_taken = datetime.timedelta(seconds=int(time.time() - start_time))
-    await sts.edit(
+    await _safe_edit(
+        sts,
         f"**__Broadcast Completed:__**\n"
         f"**⏰ Completed in:** {time_taken}\n\n"
         f"**👥 Total Users:** {total_users}\n"

@@ -87,7 +87,11 @@ async def logout(client: Client, message: Message):
         parse_mode=enums.ParseMode.HTML
     )
 
-@Client.on_message(filters.private & filters.command(["cancel", "cancellogin"]))
+async def check_login_state(_, __, message):
+    return bool(message.from_user and message.from_user.id in LOGIN_STATE)
+login_state_filter = filters.create(check_login_state)
+
+@Client.on_message(filters.private & filters.command(["cancel", "cancellogin"]) & login_state_filter)
 async def cancel_login(client: Client, message: Message):
     user_id = message.from_user.id
    
@@ -97,7 +101,7 @@ async def cancel_login(client: Client, message: Message):
         if "data" in state and "client" in state["data"]:
             try:
                 await state["data"]["client"].disconnect()
-            except:
+            except Exception:
                 pass
        
         del LOGIN_STATE[user_id]
@@ -106,12 +110,6 @@ async def cancel_login(client: Client, message: Message):
             parse_mode=enums.ParseMode.HTML,
             reply_markup=remove_keyboard
         )
-    else:
-        pass
-
-async def check_login_state(_, __, message):
-    return message.from_user.id in LOGIN_STATE
-login_state_filter = filters.create(check_login_state)
 
 @Client.on_message(filters.private & filters.text & login_state_filter & ~filters.command(["cancel", "cancellogin"]))
 async def login_handler(bot: Client, message: Message):

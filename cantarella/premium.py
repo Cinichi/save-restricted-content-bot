@@ -16,38 +16,29 @@ logger = LOGGER(__name__)
 # USER COMMANDS - Professional & Informative
 # ======================================================
 
-# /myplan - Detailed Plan & Quota Overview
-@Client.on_message(filters.command("myplan") & filters.private)
-async def my_plan(client: Client, message: Message):
-    user_id = message.from_user.id
-    
-    # 1. Ensure User Exists (Fixing the 'ensure_user' error manually)
+async def build_my_plan_payload(user_id: int, first_name: str):
     if not await db.is_user_exist(user_id):
-        await db.add_user(user_id, message.from_user.first_name)
+        await db.add_user(user_id, first_name)
 
-    # 2. Fetch User Data Directly from DB
-    user_data = await db.col.find_one({'id': user_id})
-    
-    # Defaults
+    await db.check_premium(user_id)
+    user_data = await db.col.find_one({'id': int(user_id)}) or {}
+
     is_premium = user_data.get('is_premium', False)
     expiry = user_data.get('premium_expiry')
     daily_usage = user_data.get('daily_usage', 0)
-    # Note: total_saves needs to be tracked in your traffic logic to show up here
-    total_saves = user_data.get('total_saves', 0) 
+    total_saves = user_data.get('total_saves', 0)
 
-    # 3. Generate Status Text
     if is_premium:
-        # Premium Logic
         if expiry:
             try:
-                # Handle both date objects and ISO strings
-                if isinstance(expiry, (date, datetime)):
+                if isinstance(expiry, datetime):
+                    exp_date = expiry.date()
+                elif isinstance(expiry, date):
                     exp_date = expiry
                 else:
-                    exp_date = date.fromisoformat(str(expiry))
-                
-                # Calculate days left
-                days_left = (exp_date - date.today()).days if isinstance(exp_date, date) else 999
+                    exp_date = date.fromisoformat(str(expiry)[:10])
+
+                days_left = max(0, (exp_date - date.today()).days)
                 expiry_text = f"<code>{expiry}</code> ({days_left} days left)"
             except Exception:
                 expiry_text = "<code>Active</code>"
@@ -63,10 +54,9 @@ async def my_plan(client: Client, message: Message):
             "<i>Thank you for supporting the bot! 🎉</i>"
         )
     else:
-        # Free Logic
         daily_limit = 10
         tokens_left = max(0, daily_limit - daily_usage)
-        
+
         plan_text = (
             f"<b>👤 Plan: Free Tier</b>\n\n"
             f"<b>🎫 Daily Tokens:</b> <code>{tokens_left} / {daily_limit}</code>\n"
@@ -79,7 +69,13 @@ async def my_plan(client: Client, message: Message):
         [InlineKeyboardButton("💎 View Premium Plans", callback_data="premium_plans_btn")],
         [InlineKeyboardButton("📞 Contact Admin", url="https://t.me/about_zani")]
     ])
+    return plan_text, buttons
 
+# /myplan - Detailed Plan & Quota Overview
+@Client.on_message(filters.command("myplan") & filters.private)
+async def my_plan(client: Client, message: Message):
+    user_id = message.from_user.id
+    plan_text, buttons = await build_my_plan_payload(user_id, message.from_user.first_name)
     await message.reply_text(
         plan_text,
         reply_markup=buttons,
@@ -193,8 +189,15 @@ async def remove_premium_admin(client: Client, message: Message):
 @Client.on_callback_query(filters.regex("^premium_plans_btn$"))
 async def premium_plans_callback(client: Client, callback_query: CallbackQuery):
     await show_premium_plans(callback_query)
+    await callback_query.answer()
 
 @Client.on_callback_query(filters.regex("^myplan_back_btn$"))
 async def myplan_back_callback(client: Client, callback_query: CallbackQuery):
-    # Pass the message object to reuse logic
-    await my_plan(client, callback_query.message)
+    user = callback_query.from_user
+    plan_text, buttons = await build_my_plan_payload(user.id, user.first_name)
+    await callback_query.edit_message_text(
+        plan_text,
+        reply_markup=buttons,
+        parse_mode=enums.ParseMode.HTML
+    )
+    await callback_query.answer()
