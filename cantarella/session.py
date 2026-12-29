@@ -172,19 +172,29 @@ async def login_handler(bot: Client, message: Message):
             )
            
         except PhoneNumberInvalid:
-            await status_msg.edit(
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await message.reply(
                 "<b>❌ Oops! Invalid phone number format. 😅</b>\n\n"
                 f"<i>Progress: {progress}</i>\n\n"
-                "Please try again (e.g., +919876543210).",
-                parse_mode=enums.ParseMode.HTML
+                "Please try /login again (e.g., +919876543210).",
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=remove_keyboard
             )
             await temp_client.disconnect()
             del LOGIN_STATE[user_id]
         except Exception as e:
-            await status_msg.edit(
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await message.reply(
                 f"<b>❌ Something went wrong: {e} 🤔</b>\n\n"
                 f"<i>Progress: {progress}</i>\n\nPlease try /login again.",
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=remove_keyboard
             )
             await temp_client.disconnect()
             del LOGIN_STATE[user_id]
@@ -217,10 +227,15 @@ async def login_handler(bot: Client, message: Message):
             )
         except PhoneCodeExpired:
             animation_task.cancel()
-            await status_msg.edit(
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await message.reply(
                 "<b>⏰ Code has expired. ⏳</b>\n\n"
                 f"<i>Progress: {progress}</i>\n\nPlease start over with /login.",
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=remove_keyboard
             )
             await temp_client.disconnect()
             del LOGIN_STATE[user_id]
@@ -238,9 +253,14 @@ async def login_handler(bot: Client, message: Message):
             )
         except Exception as e:
             animation_task.cancel()
-            await status_msg.edit(
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await message.reply(
                 f"<b>❌ Something went wrong: {e} 🤔</b>\n\n<i>Progress: {progress}</i>",
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=remove_keyboard
             )
             await temp_client.disconnect()
             del LOGIN_STATE[user_id]
@@ -269,9 +289,14 @@ async def login_handler(bot: Client, message: Message):
             )
         except Exception as e:
             animation_task.cancel()
-            await status_msg.edit(
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+            await message.reply(
                 f"<b>❌ Something went wrong: {e} 🤔</b>\n\n<i>Progress: {progress}</i>",
-                parse_mode=enums.ParseMode.HTML
+                parse_mode=enums.ParseMode.HTML,
+                reply_markup=remove_keyboard
             )
             await temp_client.disconnect()
             del LOGIN_STATE[user_id]
@@ -285,19 +310,29 @@ async def finalize_login(status_msg: Message, temp_client, user_id):
        
         if user_id in LOGIN_STATE:
             del LOGIN_STATE[user_id]
-           
-        await status_msg.edit(
+
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+        await status_msg.reply(
             "<b>🎉 Login Successful! 🌟</b>\n\n"
             "<i>Progress: ✅ Phone Number → ✅ Code → ✅ Password</i>\n\n"
             "<i>Your session has been saved securely. 🔒</i>\n\n"
             "You can now use all features! 🚀",
             parse_mode=enums.ParseMode.HTML,
+            quote=False,
             reply_markup=remove_keyboard
         )
     except Exception as e:
-        await status_msg.edit(
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
+        await status_msg.reply(
             f"<b>❌ Failed to save session: {e} 😔</b>\n\nPlease try /login again.",
             parse_mode=enums.ParseMode.HTML,
+            quote=False,
             reply_markup=remove_keyboard
         )
         if user_id in LOGIN_STATE:

@@ -13,7 +13,7 @@ from pyrogram.errors import (
     FloodWait, UserIsBlocked, InputUserDeactivated, UserAlreadyParticipant,
     InviteHashExpired, UsernameNotOccupied, AuthKeyUnregistered, UserDeactivated, UserDeactivatedBan
 )
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto, InputMediaVideo, InputMediaDocument, MessageEntity
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, CallbackQuery, InputMediaPhoto, InputMediaVideo, InputMediaDocument, MessageEntity, ReplyKeyboardRemove
 from config import API_ID, API_HASH, ERROR_MESSAGE, LOG_CHANNEL
 from database.db import db
 import math
@@ -320,7 +320,7 @@ async def send_plan(client: Client, message: Message):
         reply_markup=InlineKeyboardMarkup(buttons),
         parse_mode=enums.ParseMode.HTML
     )
-@Client.on_message(filters.command(["cancel"]))
+@Client.on_message(filters.command(["cancel"]) | (filters.private & filters.text & filters.regex(r"(?i)^(?:❌\s*)?cancel$")))
 async def send_cancel(client: Client, message: Message):
     if not message.from_user:
         return
@@ -329,18 +329,21 @@ async def send_cancel(client: Client, message: Message):
     had_tagstats = bool(batch_temp.TAGSTATS_ACTIVE.get(user_id))
     batch_temp.IS_BATCH[user_id] = True
     batch_temp.TAGSTATS_CANCEL[user_id] = True
+    is_keyboard_tap = bool(message.text and not message.text.strip().startswith("/"))
+    markup = ReplyKeyboardRemove() if is_keyboard_tap else None
     if had_worker:
         qlist = batch_temp.QUEUES.get(user_id, [])
         if qlist:
             await message.reply_text(
-                f"❌ Current batch cancelled.\n📋 {len(qlist)} queued item(s) remaining (use /queue, /dequeue, or /cancelall)."
+                f"❌ Current batch cancelled.\n📋 {len(qlist)} queued item(s) remaining (use /queue, /dequeue, or /cancelall).",
+                reply_markup=markup
             )
         else:
-            await message.reply_text("❌ Batch Process Cancelled Successfully.")
+            await message.reply_text("❌ Batch Process Cancelled Successfully.", reply_markup=markup)
     elif had_tagstats:
-        await message.reply_text("❌ Hashtag Scan Cancelled Successfully.")
+        await message.reply_text("❌ Hashtag Scan Cancelled Successfully.", reply_markup=markup)
     else:
-        await message.reply_text("ℹ️ No active batch process to cancel.")
+        await message.reply_text("ℹ️ No active batch process to cancel.", reply_markup=markup)
 
 @Client.on_message(filters.command(["cancelall", "clearqueue"]))
 async def send_cancel_all(client: Client, message: Message):
