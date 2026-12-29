@@ -111,7 +111,7 @@ class script(object):
 <i>After Payment: Send Screenshot to Admin for Instant Activation.</i>
 """
     PROGRESS_BAR = """\
-<b>⚡ Processing Task...</b>
+<b>{action}</b>
 <blockquote>
 <b>Progress: {bar} {percentage:.1f}%</b>
 <b>🚀 Speed:</b> <code>{speed}/s</code>
@@ -218,8 +218,16 @@ def progress(current, total, message, type):
            
             filled_length = int(percentage / 5)
             bar = '█' * filled_length + ' ' * (20 - filled_length)
+            t_str = str(type or "")
+            if t_str.startswith("up"):
+                action = "⬆️ Uploading..."
+            elif t_str.startswith("down"):
+                action = "⬇️ Downloading..."
+            else:
+                action = "⚡ Processing Task..."
            
             status = script.PROGRESS_BAR.format(
+                action=action,
                 bar=bar,
                 percentage=percentage,
                 current=humanbytes(current),
@@ -290,7 +298,7 @@ async def parallel_download_media(acc, msg, temp_dir, message, progress_type="do
             need_import = True
 
     chunk_size = 512 * 1024
-    num_workers = 6 if file_size >= 50 * 1024 * 1024 else 4
+    num_workers = 8 if file_size >= 100 * 1024 * 1024 else (6 if file_size >= 25 * 1024 * 1024 else 4)
     total_chunks = (file_size + chunk_size - 1) // chunk_size
     num_workers = max(1, min(num_workers, total_chunks))
 
@@ -324,6 +332,7 @@ async def parallel_download_media(acc, msg, temp_dir, message, progress_type="do
                         off = offset_queue.get_nowait()
                     except asyncio.QueueEmpty:
                         return
+                    retries = 0
                     while True:
                         if user_id is not None and batch_temp.IS_BATCH.get(user_id):
                             raise Exception("Cancelled")
@@ -346,6 +355,11 @@ async def parallel_download_media(acc, msg, temp_dir, message, progress_type="do
                         except FloodWait as fw:
                             wait_s = int(fw.value) + 1
                             await asyncio.sleep(wait_s)
+                        except (TimeoutError, asyncio.TimeoutError, OSError):
+                            retries += 1
+                            if retries > 3:
+                                raise
+                            await asyncio.sleep(1)
 
             tasks = [asyncio.create_task(_worker(s)) for s in sessions]
             try:
@@ -373,6 +387,184 @@ async def parallel_download_media(acc, msg, temp_dir, message, progress_type="do
                 await s.stop()
             except Exception:
                 pass
+
+
+async def parallel_upload_file(client, path, progress_cb=None, progress_args=()):
+    import inspect
+    import threading
+    from pyrogram import raw
+    from pyrogram.session import Session
+
+    file_size = os.path.getsize(path)
+    if file_size <= 0:
+        return None
+    file_name = os.path.basename(path)
+    chunk_size = 512 * 1024
+    total_parts = (file_size + chunk_size - 1) // chunk_size
+    is_big = file_size > 10 * 1024 * 1024
+    file_id = random.SystemRandom().randint(1, 2**63 - 1)
+
+    num_workers = 8 if file_size >= 100 * 1024 * 1024 else (6 if file_size >= 20 * 1024 * 1024 else 4)
+    num_workers = max(1, min(num_workers, total_parts))
+
+    dc_id = await client.storage.dc_id()
+    test_mode = await client.storage.test_mode()
+    auth_key = await client.storage.auth_key()
+
+    user_id = None
+    if progress_args and getattr(progress_args[0], "from_user", None):
+        user_id = progress_args[0].from_user.id
+
+    async def _emit(cur):
+        if callable(progress_cb):
+            ret = progress_cb(cur, file_size, *progress_args)
+            if inspect.isawaitable(ret):
+                await ret
+
+    part_queue = asyncio.Queue()
+    for p_idx in range(total_parts):
+        part_queue.put_nowait(p_idx)
+
+    use_pread = hasattr(os, "pread")
+    fd = os.open(path, os.O_RDONLY) if use_pread else None
+    fh = open(path, "rb") if not use_pread else None
+    io_lock = threading.Lock()
+    sessions = []
+    uploaded = 0
+
+    try:
+        for _ in range(num_workers):
+            s = Session(client, dc_id, auth_key, test_mode, is_media=True)
+            await s.start()
+            sessions.append(s)
+
+        await _emit(0)
+
+        async def _worker(sess):
+            nonlocal uploaded
+            while not part_queue.empty():
+                if user_id is not None and batch_temp.IS_BATCH.get(user_id):
+                    raise Exception("Cancelled")
+                try:
+                    part_idx = part_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                off = part_idx * chunk_size
+                if use_pread:
+                    data = os.pread(fd, chunk_size, off)
+                else:
+                    with io_lock:
+                        fh.seek(off)
+                        data = fh.read(chunk_size)
+                if not data:
+                    continue
+                retries = 0
+                while True:
+                    if user_id is not None and batch_temp.IS_BATCH.get(user_id):
+                        raise Exception("Cancelled")
+                    try:
+                        if is_big:
+                            await sess.invoke(
+                                raw.functions.upload.SaveBigFilePart(
+                                    file_id=file_id,
+                                    file_part=part_idx,
+                                    file_total_parts=total_parts,
+                                    bytes=data,
+                                )
+                            )
+                        else:
+                            await sess.invoke(
+                                raw.functions.upload.SaveFilePart(
+                                    file_id=file_id,
+                                    file_part=part_idx,
+                                    bytes=data,
+                                )
+                            )
+                        uploaded += len(data)
+                        await _emit(min(uploaded, file_size))
+                        break
+                    except FloodWait as fw:
+                        wait_s = int(fw.value) + 1
+                        await asyncio.sleep(wait_s)
+                    except (TimeoutError, asyncio.TimeoutError, OSError):
+                        retries += 1
+                        if retries > 3:
+                            raise
+                        await asyncio.sleep(1)
+
+        tasks = [asyncio.create_task(_worker(s)) for s in sessions]
+        try:
+            await asyncio.gather(*tasks)
+        except Exception:
+            for t in tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+        if is_big:
+            return raw.types.InputFileBig(id=file_id, parts=total_parts, name=file_name)
+
+        md5_h = hashlib.md5()
+        with open(path, "rb") as mf:
+            while True:
+                buf = mf.read(1024 * 1024)
+                if not buf:
+                    break
+                md5_h.update(buf)
+        return raw.types.InputFile(
+            id=file_id,
+            parts=total_parts,
+            name=file_name,
+            md5_checksum=md5_h.hexdigest(),
+        )
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        for s in sessions:
+            try:
+                await s.stop()
+            except Exception:
+                pass
+
+
+def ensure_parallel_upload(client):
+    if not isinstance(client, Client):
+        return
+    if getattr(client, "_parallel_save_patched", False) is True:
+        return
+    orig_save_file = getattr(client, "save_file", None)
+    if not callable(orig_save_file):
+        return
+
+    async def _fast_save_file(path, file_id=None, file_part=0, progress=None, progress_args=()):
+        if (
+            file_id is None
+            and file_part == 0
+            and isinstance(path, (str, os.PathLike))
+            and os.path.isfile(path)
+            and os.path.getsize(path) > 2 * 1024 * 1024
+        ):
+            try:
+                res = await parallel_upload_file(client, str(path), progress_cb=progress, progress_args=progress_args)
+                if res is not None:
+                    return res
+            except Exception as pe:
+                if "Cancelled" in str(pe):
+                    raise
+                logger.warning(f"Parallel upload unavailable, falling back to save_file: {pe}")
+        return await orig_save_file(path, file_id=file_id, file_part=file_part, progress=progress, progress_args=progress_args)
+
+    client.save_file = _fast_save_file
+    client._parallel_save_patched = True
 @Client.on_message(filters.command(["start"]))
 async def send_start(client: Client, message: Message):
     if not await db.is_user_exist(message.from_user.id):
@@ -1503,8 +1695,9 @@ async def handle_media_group(client: Client, acc, message: Message, chat_target,
     destination = dump_chat if dump_chat else message.chat.id
     reply_to = None if dump_chat else message.id
 
+    ensure_parallel_upload(client)
     try:
-        await smsg.edit("<b>Uploading album...</b>", parse_mode=enums.ParseMode.HTML)
+        await smsg.edit(f"<b>⬆️ Uploading album ({len(downloaded_files)} items)...</b>", parse_mode=enums.ParseMode.HTML)
     except Exception:
         pass
 
@@ -1695,6 +1888,11 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             pass
         return (0, 0, 0, 0)
 
+    try:
+        await smsg.edit('<b>⬆️ Starting Upload...</b>', parse_mode=enums.ParseMode.HTML)
+    except Exception:
+        pass
+    ensure_parallel_upload(client)
     up_key = f'{message.id}up'
     up_task = asyncio.create_task(upstatus(client, up_key, smsg, message.chat.id, user_id=user_id))
     upload_cancelled = False
