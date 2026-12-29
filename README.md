@@ -1,14 +1,14 @@
 # 🚀 Save Restricted Content Bot (Advanced)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10+-blue?logo=python&style=for-the-badge">
-  <img src="https://img.shields.io/badge/Library-Pyrogram-yellow?logo=telegram&style=for-the-badge">
+  <img src="https://img.shields.io/badge/Python-3.12+-blue?logo=python&style=for-the-badge">
+  <img src="https://img.shields.io/badge/Library-Pyrofork-yellow?logo=telegram&style=for-the-badge">
   <img src="https://img.shields.io/badge/Database-MongoDB-green?logo=mongodb&style=for-the-badge">
   <img src="https://img.shields.io/badge/Status-Stable-success?style=for-the-badge">
 </p>
 
 <p align="center">
-<b>A cleaner and improved version of the Save Restricted Content Bot with a better structure, smoother workflow, and practical features for real usage.</b>
+<b>A cleaner and improved version of the Save Restricted Content Bot with queue management, dump chat routing, hashtag stats, and smoother batch processing.</b>
 </p>
 
 <p align="center">
@@ -35,34 +35,36 @@
 <details open>
 <summary><b>📦 Core Features</b></summary>
 
-- **Save Restricted Content** — Download text, media, and files from restricted channels.
-- **Batch Mode** — Bulk download messages from public or private channels with auto-detection.
-- **User Login** — Login using `/login` to enable downloading capabilities.
+- **Save Restricted Content** — Download text, photos, videos, audio, documents, and media albums from public or private/restricted channels.
+- **Batch & Queue System** — Bulk download message ranges (`t.me/channel/100-150`) and queue multiple links with `/queue` and `/dequeue`.
+- **User Login** — Login securely with `/login` for private/restricted channel access.
+- **FloodWait Auto-Retry** — Automatically pauses and retries on Telegram rate limits.
 
-### ⚙️ Customization
+### ⚙️ Customization & Utilities
 
-- Set custom captions (`/set_caption`)
-- Set custom thumbnails (`/set_thumb`)
-- Auto-delete or replace specific words
+- **Dump Chat Routing** — Auto-forward saved files to a target channel/group (`/setchat`).
+- **Custom Captions & Thumbnails** — Supports `{filename}` and `{size}` placeholders (`/set_caption`, `/set_thumb`).
+- **Word Filters** — Configure auto-delete and replacement rules (`/set_del_word`, `/set_repl_word`).
+- **Hashtag Stats** — Scan a chat/dump channel and post or refresh `#tag` counts (`/tagstats`, `/tagstats_refresh`).
 
 ### 💎 Premium System
 
-- Built-in system for free and premium users
-- Admin-controlled premium access
+- Free tier limits (10 saves/24h, 2GB max file size) and unlimited premium plans
+- Admin-controlled premium access (`/add_premium`, `/remove_premium`)
 
 ### 👑 Admin Tools
 
-- Broadcast messages
-- Ban / Unban users
-- Manage premium status
+- Broadcast messages with delivery stats (`/broadcast`)
+- Ban / Unban users (`/ban`, `/unban`)
+- Export user list (`/users`), force-set dump chats (`/set_dump`), and reboot (`/reboot`)
 
 ### 🧠 Persistent Storage
 
-- MongoDB-based user data and settings
+- MongoDB-based user data, sessions, and settings
 
 ### ☁️ Keep Alive
 
-- Supports uptime services for Render / Heroku deployments
+- Built-in Flask health check server (`/` on `PORT`, default `8080`) for Render / Heroku deployments
 
 </details>
 
@@ -72,7 +74,7 @@
 
 ## ✅ Prerequisites
 
-- Python **3.10+**
+- Python **3.10+** (configured for **3.12.9** in `runtime.txt`)
 - MongoDB Database
 - Telegram API ID & Hash
 - Bot Token
@@ -84,17 +86,20 @@
 <details>
 <summary><b>Click to Expand</b></summary>
 
-| Variable        | Description                                |
-| --------------- | ------------------------------------------ |
-| `BOT_TOKEN`     | Telegram Bot Token from BotFather          |
-| `API_ID`        | Telegram API ID                            |
-| `API_HASH`      | Telegram API Hash                          |
-| `ADMINS`        | Comma-separated Admin User IDs             |
-| `DB_URI`        | MongoDB Connection String                  |
-| `DB_NAME`       | Database Name (default: `SaveRestricted2`) |
-| `LOG_CHANNEL`   | Channel ID for logging users and errors    |
-| `ERROR_MESSAGE` | Send error messages to users               |
-| `KEEP_ALIVE`    | Use an uptime service like UptimeRobot     |
+| Variable        | Description                                            |
+| --------------- | ------------------------------------------------------ |
+| `BOT_TOKEN`     | Telegram Bot Token from BotFather                      |
+| `API_ID`        | Telegram API ID                                        |
+| `API_HASH`      | Telegram API Hash                                      |
+| `ADMINS`        | Comma-separated Admin User IDs                         |
+| `DB_URI`        | MongoDB Connection String                              |
+| `DB_NAME`       | Database Name (default: `SaveRestricted2`)             |
+| `LOG_CHANNEL`   | Channel ID for logging users, scans, and startup info  |
+| `ERROR_MESSAGE` | Send error messages to users (default: `True`)         |
+| `SUBSCRIPTION`  | Optional image URL for premium/subscription prompts    |
+| `UPI_ID`        | Optional UPI ID displayed on payment screens           |
+| `QR_CODE`       | Optional payment QR image URL                          |
+| `PORT`          | HTTP port for the keep-alive server (default: `8080`)  |
 
 </details>
 
@@ -108,8 +113,8 @@
 ### Clone the repository
 
 ```bash
-git clone https://github.com/abhinai2244/SAVE-RESTRICT-BOT.git
-cd SAVE-RESTRICT-BOT
+git clone https://github.com/Cinichi/save-restricted-content-bot.git
+cd save-restricted-content-bot
 ```
 
 ### Install dependencies
@@ -144,31 +149,29 @@ docker run -d --env-file .env save-restricted-bot
 <details>
 <summary><b>Click to Expand</b></summary>
 
-| Command     | Action                   |
-| ----------- | ------------------------ |
-| `/start`    | Start the bot            |
-| `/help`     | Get help information     |
-| `/login`    | Login to your account    |
-| `/logout`   | Logout from your account |
-| `/cancel`   | Cancel batch process     |
-| `/settings` | Open settings menu       |
-| `/myplan`   | Check your current plan  |
-| `/premium`  | View premium details     |
+| Command               | Action                              |
+| --------------------- | ----------------------------------- |
+| `/start`              | Start the bot                       |
+| `/help`               | Get help information                |
+| `/settings`           | Open settings menu                  |
+| `/commands`           | Quick command list                  |
+| `/login`              | Login to your Telegram account      |
+| `/logout`             | Logout from your account            |
+| `/cancel`             | Cancel current batch / login        |
+| `/queue`              | View your queued links              |
+| `/dequeue <number>`   | Remove a link from the queue        |
+| `/tagstats`           | Post hashtag stats to dump chat     |
+| `/tagstats_refresh`   | Refresh existing hashtag stats      |
+| `/myplan`             | Check your current plan & quota     |
+| `/premium` / `/plan`  | View premium plans & payment info   |
 
 ### ⚙️ Customization
 
-- `/set_caption`
-- `/see_caption`
-- `/del_caption`
-- `/set_thumb`
-- `/view_thumb`
-- `/del_thumb`
-- `/thumb_mode`
-- `/set_del_word`
-- `/rem_del_word`
-- `/set_repl_word`
-- `/rem_repl_word`
-- `/setchat`
+- `/setchat <chat_id>` / `/setchat clear` — Set or clear dump chat
+- `/set_caption <text>` / `/see_caption` / `/del_caption` — Manage custom captions
+- `/set_thumb` / `/view_thumb` / `/del_thumb` / `/thumb_mode` — Manage custom thumbnails
+- `/set_del_word` / `/rem_del_word` — Manage auto-delete word list
+- `/set_repl_word` / `/rem_repl_word` — Manage word replacements
 
 </details>
 
@@ -179,13 +182,14 @@ docker run -d --env-file .env save-restricted-bot
 <details>
 <summary><b>Click to Expand</b></summary>
 
-- `/broadcast`
-- `/ban` / `/unban`
-- `/add_premium` / `/remove_premium`
-- `/users`
-- `/premium_users`
-- `/set_dump`
-- `/dblink`
+- `/broadcast` — Reply to a message to broadcast to all users
+- `/ban <user_id>` / `/unban <user_id>` — Ban or unban a user
+- `/add_premium <user_id> <days>` / `/remove_premium <user_id>` — Manage premium access (`0` days = permanent)
+- `/users` — Show user count and export JSON list
+- `/set_dump <user_id> <chat_id>` — Force-set a user's dump chat
+- `/dblink` — Display configured MongoDB URI
+- `/cmd` — Refresh Telegram bot command menu
+- `/reboot` — Restart the bot process
 
 </details>
 
