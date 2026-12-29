@@ -51,3 +51,10 @@ LOG_CHANNEL = int(os.environ.get("LOG_CHANNEL", "0"))
 
 # Set to True to send error messages to users
 ERROR_MESSAGE = os.environ.get("ERROR_MESSAGE", "True").lower() == "true"
+
+# ==============================
+# Batch Scanning & Report
+# ==============================
+
+# Set to True to pre-scan message ranges and send scan reports to LOG_CHANNEL
+SCAN_ENABLED = os.environ.get("SCAN_ENABLED", "True").lower() in ("true", "1", "yes", "on")
