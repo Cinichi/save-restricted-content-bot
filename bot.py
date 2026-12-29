@@ -1,4 +1,9 @@
 import asyncio
+try:
+    import uvloop
+    uvloop.install()
+except ImportError:
+    pass
 import datetime
 import sys
 import os
@@ -136,6 +141,8 @@ class Bot(Client):
             BotCommand("help", "Detailed guide"),
             BotCommand("settings", "Customize bot"),
             BotCommand("commands", "Quick command list"),
+            BotCommand("login", "Login to your Telegram account"),
+            BotCommand("logout", "Logout current session"),
             BotCommand("myplan", "View your plan status"),
             BotCommand("premium", "Premium plans & benefits"),
             BotCommand("cancel", "Cancel current batch"),

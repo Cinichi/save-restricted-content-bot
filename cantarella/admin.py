@@ -49,7 +49,19 @@ async def set_dump(client: Client, message: Message):
 
 @Client.on_message(filters.command("dblink") & filters.user(ADMINS))
 async def dblink(client: Client, message: Message):
-    await message.reply_text(f"**DB URI:** `{DB_URI}`")
+    from urllib.parse import urlsplit
+    if not DB_URI:
+        return await message.reply_text("**DB URI:** `Not configured`")
+    try:
+        parsed = urlsplit(DB_URI)
+        if parsed.scheme and parsed.hostname:
+            host = f"{parsed.hostname}:{parsed.port}" if parsed.port else parsed.hostname
+            masked = f"{parsed.scheme}://{host}"
+        else:
+            masked = "Invalid DB URI"
+    except Exception:
+        masked = "Invalid DB URI"
+    await message.reply_text(f"**DB URI:** `{masked}`")
 
 @Client.on_message(filters.command(["add_unsubscribe", "del_unsubscribe"]) & filters.user(ADMINS))
 async def manage_force_subscribe(client: Client, message: Message):

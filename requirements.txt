@@ -8,6 +8,8 @@ requests
 
 # --- Database & Utilities ---
 motor
+python-dotenv
+uvloop; sys_platform != "win32"
 
 # --- Web Framework (Flask Stack) ---
 Flask==1.1.2

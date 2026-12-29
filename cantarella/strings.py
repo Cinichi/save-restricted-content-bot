@@ -65,6 +65,8 @@ COMMANDS_TXT = """<b>📜 All Available Commands</b>
 /help — Detailed guide
 /settings — Customize bot
 /commands — This list
+/login — Connect your Telegram account
+/logout — Disconnect current session
 /cancel — Stop current batch
 /cancelall — Stop batch &amp; clear queue
 </blockquote>

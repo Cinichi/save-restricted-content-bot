@@ -4,10 +4,11 @@
 *.session-journal
 
 # Logs
-logs.txt
+logs.txt*
 *.log
 
-# Python cache
+# Python cache & env
+venv/
 __pycache__/
 *.pyc
 
@@ -15,6 +16,7 @@ __pycache__/
 downloads/
 *downstatus.txt
 *upstatus.txt
+scan_*.txt
 
 # Backup files from editing
 *.bak
