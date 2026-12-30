@@ -1063,7 +1063,8 @@ async def process_single_task(client: Client, message: Message):
             if _ud:
                 try:
                     scan_client = Client(f"scan_{user_id}_{message.id}", session_string=_ud,
-                                         api_hash=API_HASH, api_id=API_ID, in_memory=True)
+                                         api_hash=API_HASH, api_id=API_ID, in_memory=True,
+                                         sleep_threshold=0)
                     await scan_client.connect()
                     scan_owned = True
                 except Exception as e:
@@ -1081,8 +1082,14 @@ async def process_single_task(client: Client, message: Message):
                 return
             all_ids = list(range(fromID, toID + 1))
             total_chunks = (len(all_ids) + 199) // 200
+            inter_chunk_delay = 1.5 if total_chunks > 10 else 0.8
             scan_username = None
+            orig_scan_threshold = getattr(scan_client, "sleep_threshold", None)
             try:
+                try:
+                    scan_client.sleep_threshold = 0
+                except Exception:
+                    pass
                 if is_private_link and not channel_title:
                     try:
                         chat_obj = await scan_client.get_chat(scan_target)
@@ -1106,11 +1113,12 @@ async def process_single_task(client: Client, message: Message):
                     except Exception:
                         pass
                     scan_attempt = 0
+                    timeout_attempt = 0
                     while True:
                         if batch_temp.IS_BATCH.get(user_id):
                             break
                         try:
-                            fetched = await scan_client.get_messages(scan_target, chunk)
+                            fetched = await asyncio.wait_for(scan_client.get_messages(scan_target, chunk), timeout=60)
                             fetched_ids = set()
                             if fetched:
                                 for fm in fetched:
@@ -1129,8 +1137,9 @@ async def process_single_task(client: Client, message: Message):
                             break
                         except FloodWait as e:
                             scan_attempt += 1
-                            wait_s = int(e.value) + 1
-                            logger.warning(f"Scan FloodWait on chunk starting {chunk[0]}: waiting {wait_s}s (retry {scan_attempt}/5)")
+                            wait_s = int(e.value) + 1 + (scan_attempt - 1) * 3
+                            inter_chunk_delay = min(5.0, inter_chunk_delay + 1.0)
+                            logger.warning(f"Scan FloodWait on chunk starting {chunk[0]}: waiting {wait_s}s (retry {scan_attempt}/5, delay={inter_chunk_delay:.1f}s)")
                             if scan_attempt > 5:
                                 logger.error(f"Scan FloodWait retries exhausted for chunk starting {chunk[0]}")
                                 for cid in chunk:
@@ -1145,14 +1154,32 @@ async def process_single_task(client: Client, message: Message):
                                 sleep_s = min(5, rem_wait)
                                 await asyncio.sleep(sleep_s)
                                 rem_wait -= sleep_s
+                        except (asyncio.TimeoutError, TimeoutError):
+                            timeout_attempt += 1
+                            if timeout_attempt > 3:
+                                logger.error(f"Scan timeout retries exhausted for chunk starting {chunk[0]}")
+                                for cid in chunk:
+                                    scan_log_lines.append(f"{cid}\tINVALID\tfetch_error")
+                                break
+                            logger.warning(f"Scan timeout on chunk starting {chunk[0]} (retry {timeout_attempt}/3)")
+                            await asyncio.sleep(2)
                         except Exception as e:
                             logger.error(f"Bulk fetch failed for chunk starting {chunk[0]}: {e}")
                             for cid in chunk:
                                 scan_log_lines.append(f"{cid}\tINVALID\tfetch_error")
                             break
-                    if not batch_temp.IS_BATCH.get(user_id):
-                        await asyncio.sleep(0.5)
+                    if not batch_temp.IS_BATCH.get(user_id) and chunk_idx < total_chunks:
+                        rem_delay = inter_chunk_delay
+                        while rem_delay > 0 and not batch_temp.IS_BATCH.get(user_id):
+                            s_d = min(1.0, rem_delay)
+                            await asyncio.sleep(s_d)
+                            rem_delay -= s_d
             finally:
+                if not scan_owned and orig_scan_threshold is not None:
+                    try:
+                        scan_client.sleep_threshold = orig_scan_threshold
+                    except Exception:
+                        pass
                 if scan_owned:
                     try:
                         await scan_client.disconnect()
