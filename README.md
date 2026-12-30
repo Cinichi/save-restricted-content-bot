@@ -101,11 +101,12 @@ Before deploying, gather the following:
 | `LOG_CHANNEL`   | Yes      | `0`               | Private log channel ID (`-100...`) with bot as admin           |
 | `DB_NAME`       | No       | `SaveRestricted2` | MongoDB database name                                          |
 | `ERROR_MESSAGE` | No       | `True`            | Send error messages to users (`True` / `False`)                |
-| `SCAN_ENABLED`  | No       | `True`            | Pre-scan message ranges and upload scan report (`True` / `False`) |
-| `SUBSCRIPTION`  | No       | Default image URL | Image URL shown on limit/premium screens                       |
-| `UPI_ID`        | No       | —                 | UPI ID displayed on payment screens                            |
-| `QR_CODE`       | No       | Default image URL | QR code image URL displayed on payment screens                 |
-| `PORT`          | No       | `8080`            | HTTP port for `keep_alive.py` health endpoint (`/`)            |
+| `SCAN_ENABLED`        | No       | `True`            | Pre-scan message ranges and upload scan report (`True` / `False`) |
+| `DIRECT_PRIVATE_COPY` | No       | `True`            | Fast-copy from unprotected private channels (`noforwards: false`) into dump chat (`True` / `False`) |
+| `SUBSCRIPTION`        | No       | Default image URL | Image URL shown on limit/premium screens                       |
+| `UPI_ID`              | No       | —                 | UPI ID displayed on payment screens                            |
+| `QR_CODE`             | No       | Default image URL | QR code image URL displayed on payment screens                 |
+| `PORT`                | No       | `8080`            | HTTP port for `keep_alive.py` health endpoint (`/`)            |
 
 </details>
 
@@ -121,6 +122,7 @@ DB_NAME=SaveRestricted2
 LOG_CHANNEL=-1001234567890
 ERROR_MESSAGE=True
 SCAN_ENABLED=True
+DIRECT_PRIVATE_COPY=True
 PORT=8080
 ```
 

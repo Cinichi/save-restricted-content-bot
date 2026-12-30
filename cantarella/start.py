@@ -18,6 +18,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton, Message, 
 import config as _config
 from config import API_ID, API_HASH, ERROR_MESSAGE, LOG_CHANNEL
 SCAN_ENABLED = getattr(_config, "SCAN_ENABLED", os.environ.get("SCAN_ENABLED", "True").lower() in ("true", "1", "yes", "on"))
+DIRECT_PRIVATE_COPY = getattr(_config, "DIRECT_PRIVATE_COPY", os.environ.get("DIRECT_PRIVATE_COPY", "True").lower() in ("true", "1", "yes", "on"))
 from database.db import db
 import math
 import re
@@ -245,6 +246,16 @@ def progress(current, total, message, type):
                 progress.cache.pop(task_id, None)
         except Exception:
             pass
+
+def clear_progress_state(message, ptype):
+    if not message:
+        return
+    task_id = f"{message.id}{ptype}"
+    if hasattr(progress, "start_time"):
+        progress.start_time.pop(task_id, None)
+    if hasattr(progress, "cache"):
+        progress.cache.pop(task_id, None)
+    batch_temp.STATUS_TEXT.pop(task_id, None)
 
 async def parallel_download_media(acc, msg, temp_dir, message, progress_type="down"):
     import mimetypes
@@ -1231,9 +1242,21 @@ async def process_single_task(client: Client, message: Message):
         acc = None
         limit_hit = False
         restricted_mode = False
+        priv_copy_enabled = DIRECT_PRIVATE_COPY
+        has_custom_opts = False
+        try:
+            if (
+                await db.get_caption(user_id)
+                or await db.get_thumbnail(user_id)
+                or await db.get_delete_words(user_id)
+                or await db.get_replace_words(user_id)
+            ):
+                has_custom_opts = True
+        except Exception:
+            has_custom_opts = False
 
         async def _ensure_acc():
-            nonlocal acc, channel_title
+            nonlocal acc, channel_title, restricted_mode
             if acc is not None:
                 return acc
             user_data = await db.get_session(user_id)
@@ -1256,10 +1279,13 @@ async def process_single_task(client: Client, message: Message):
                     max_concurrent_transmissions=20
                 )
                 await acc.connect()
-                if is_private_link and not channel_title and channel_id is not None:
+                if is_private_link and channel_id is not None and (not channel_title or priv_copy_enabled):
                     try:
                         chat_obj = await acc.get_chat(channel_id)
-                        channel_title = getattr(chat_obj, "title", None) or getattr(chat_obj, "username", None) or str(channel_id)
+                        if not channel_title:
+                            channel_title = getattr(chat_obj, "title", None) or getattr(chat_obj, "username", None) or str(channel_id)
+                        if getattr(chat_obj, "has_protected_content", False) is True:
+                            restricted_mode = True
                     except Exception:
                         pass
                 return acc
@@ -1489,7 +1515,104 @@ async def process_single_task(client: Client, message: Message):
                 dest_label = "dump chat" if dump_chat else "this chat"
                 if is_private_link:
                     chatid = int("-100" + datas[4])
-                    s_total, s_p, s_v, s_d = await handle_restricted_content(client, acc, message, chatid, msgid, processed_groups=processed_groups)
+                    s_total, s_p, s_v, s_d = 0, 0, 0, 0
+                    did_direct_copy = False
+                    if (
+                        priv_copy_enabled
+                        and not restricted_mode
+                        and not has_custom_opts
+                        and dump_chat
+                        and callable(getattr(acc, "copy_message", None))
+                    ):
+                        dc_msg = msg_cache.get(msgid) if did_scan else None
+                        if dc_msg is None:
+                            for _ga in range(2):
+                                try:
+                                    dc_msg = await acc.get_messages(chatid, msgid)
+                                    break
+                                except FloodWait as fw:
+                                    rem_fw = int(fw.value) + 1
+                                    while rem_fw > 0 and not batch_temp.IS_BATCH.get(user_id):
+                                        s_fw = min(5, rem_fw)
+                                        await asyncio.sleep(s_fw)
+                                        rem_fw -= s_fw
+                                except Exception as ge:
+                                    err_up = str(ge).upper()
+                                    if "ID_INVALID" in err_up or "MESSAGE_NOT_FOUND" in err_up:
+                                        dc_msg = False
+                                    break
+                        if dc_msg is False or not dc_msg or getattr(dc_msg, "empty", False):
+                            did_direct_copy = True
+                        elif getattr(dc_msg, "has_protected_content", False) is True:
+                            restricted_mode = True
+                        else:
+                            is_dc_group = bool(getattr(dc_msg, "media_group_id", None))
+                            dc_group_key = f"{chatid}_{dc_msg.media_group_id}" if is_dc_group else None
+                            if is_dc_group and dc_group_key in processed_groups:
+                                did_direct_copy = True
+                            else:
+                                for _ca in range(3):
+                                    if batch_temp.IS_BATCH.get(user_id):
+                                        break
+                                    try:
+                                        if is_dc_group and callable(getattr(acc, "copy_media_group", None)):
+                                            copied_grp = await acc.copy_media_group(
+                                                chat_id=dump_chat,
+                                                from_chat_id=chatid,
+                                                message_id=msgid,
+                                            )
+                                            processed_groups.add(dc_group_key)
+                                            grp_members = None
+                                            if callable(getattr(acc, "get_media_group", None)):
+                                                try:
+                                                    grp_members = await acc.get_media_group(chatid, msgid)
+                                                except Exception:
+                                                    grp_members = None
+                                            if not grp_members:
+                                                grp_members = copied_grp if isinstance(copied_grp, list) else [dc_msg]
+                                            s_total = len(grp_members)
+                                            for gm in grp_members:
+                                                if getattr(gm, "photo", None):
+                                                    s_p += 1
+                                                elif getattr(gm, "video", None):
+                                                    s_v += 1
+                                                elif getattr(gm, "document", None):
+                                                    s_d += 1
+                                        else:
+                                            await acc.copy_message(
+                                                chat_id=dump_chat,
+                                                from_chat_id=chatid,
+                                                message_id=msgid,
+                                            )
+                                            s_total = 1
+                                            if getattr(dc_msg, "photo", None):
+                                                s_p = 1
+                                            elif getattr(dc_msg, "video", None):
+                                                s_v = 1
+                                            elif getattr(dc_msg, "document", None):
+                                                s_d = 1
+                                        await db.add_traffic(user_id)
+                                        did_direct_copy = True
+                                        break
+                                    except ChatForwardsRestricted:
+                                        logger.info(f"Private channel {chatid} is protected, disabling direct copy for batch")
+                                        restricted_mode = True
+                                        break
+                                    except FloodWait as fw:
+                                        rem_fw = int(fw.value) + 1
+                                        while rem_fw > 0 and not batch_temp.IS_BATCH.get(user_id):
+                                            s_fw = min(5, rem_fw)
+                                            await asyncio.sleep(s_fw)
+                                            rem_fw -= s_fw
+                                    except Exception as cp_err:
+                                        if "FORWARDS_RESTRICTED" in str(cp_err).upper():
+                                            restricted_mode = True
+                                        else:
+                                            logger.warning(f"Direct copy failed for {chatid} -> {dump_chat}, falling back to download+upload: {cp_err}")
+                                            priv_copy_enabled = False
+                                        break
+                    if not did_direct_copy and not batch_temp.IS_BATCH.get(user_id):
+                        s_total, s_p, s_v, s_d = await handle_restricted_content(client, acc, message, chatid, msgid, processed_groups=processed_groups)
                 elif is_batch:
                     username = datas[4]
                     s_total, s_p, s_v, s_d = await handle_restricted_content(client, acc, message, username, msgid, processed_groups=processed_groups)
@@ -1515,7 +1638,7 @@ async def process_single_task(client: Client, message: Message):
                         pass
                 if batch_temp.IS_BATCH.get(user_id):
                     break
-                await asyncio.sleep(0.25)
+                await asyncio.sleep(0.25 if s_total > 0 else 0)
         finally:
             if acc is not None:
                 try:
@@ -1900,7 +2023,7 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             await down_task
         except asyncio.CancelledError:
             pass
-        batch_temp.STATUS_TEXT.pop(down_key, None)
+        clear_progress_state(message, "down")
     if down_cancelled or batch_temp.IS_BATCH.get(user_id):
         if os.path.exists(temp_dir): shutil.rmtree(temp_dir)
         try:
@@ -1976,7 +2099,7 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
             await up_task
         except asyncio.CancelledError:
             pass
-        batch_temp.STATUS_TEXT.pop(up_key, None)
+        clear_progress_state(message, "up")
     if os.path.exists(temp_dir):
         shutil.rmtree(temp_dir)
     if upload_cancelled or batch_temp.IS_BATCH.get(user_id):
