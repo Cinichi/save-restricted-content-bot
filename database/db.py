@@ -133,6 +133,25 @@ class Database:
             return None
         tag_stats = user.get('tag_stats', {})
         return tag_stats.get(str(target_chat_id), None)
+    async def save_tag_stats_meta(self, id, target_chat_id, highest_id, tag_counts):
+        items = [[str(k), int(v)] for k, v in (tag_counts or {}).items()]
+        await self.col.update_one(
+            {'id': int(id)},
+            {'$set': {f'tag_stats_meta.{target_chat_id}': {'highest_id': int(highest_id), 'counts': items}}}
+        )
+    async def get_tag_stats_meta(self, id, target_chat_id):
+        user = await self.col.find_one({'id': int(id)})
+        if not user:
+            return None
+        meta_map = user.get('tag_stats_meta', {})
+        entry = meta_map.get(str(target_chat_id))
+        if not isinstance(entry, dict):
+            return None
+        counts = {}
+        for pair in entry.get('counts', []):
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                counts[pair[0]] = int(pair[1])
+        return {'highest_id': entry.get('highest_id', 0), 'counts': counts}
     # Delete/Replace Words Support
     async def set_delete_words(self, id, words):
         await self.col.update_one({'id': int(id)}, {'$addToSet': {'delete_words': {'$each': words}}})

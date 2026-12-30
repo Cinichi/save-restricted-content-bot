@@ -162,6 +162,18 @@ class batch_temp(object):
     TAGSTATS_ACTIVE = {}
     TAGSTATS_CANCEL = {}
     STATUS_TEXT = {}
+
+class _ScanMeta:
+    __slots__ = ("id", "media_group_id", "photo", "video", "document", "has_protected_content")
+
+    def __init__(self, msg):
+        self.id = msg.id
+        self.media_group_id = getattr(msg, "media_group_id", None)
+        self.photo = bool(getattr(msg, "photo", None))
+        self.video = bool(getattr(msg, "video", None))
+        self.document = bool(getattr(msg, "document", None))
+        self.has_protected_content = getattr(msg, "has_protected_content", False) is True
+
 def get_message_type(msg):
     if getattr(msg, 'document', None): return "Document"
     if getattr(msg, 'video', None): return "Video"
@@ -727,29 +739,43 @@ def apply_filename_filters(filepath: str, delete_words: list, replace_words: dic
             return filepath
     return filepath
 
-def build_tag_posts(tag_counter):
+def build_tag_posts(tag_counter, max_tags=200):
     sorted_tags = tag_counter.most_common()
     lines = [f"#{tag} {count}" for tag, count in sorted_tags]
     posts = []
     current_post = ""
+    current_count = 0
     for line in lines:
-        if len(current_post) + len(line) + 1 > 3800:
+        if current_post and (len(current_post) + len(line) + 1 > 3800 or current_count >= max_tags):
             posts.append(current_post)
             current_post = line
+            current_count = 1
         else:
             current_post = current_post + "\n" + line if current_post else line
+            current_count += 1
     if current_post:
         posts.append(current_post)
     return posts, len(sorted_tags)
 
+def _utf16_len(s: str) -> int:
+    return len(s.encode("utf-16-le")) // 2
+
 def build_hashtag_entities(full_text):
     entities = []
+    pos = 0
+    u16_offset = 0
     for match in re.finditer(r"#\w+", full_text):
+        if match.start() > pos:
+            u16_offset += _utf16_len(full_text[pos:match.start()])
+        tag_str = match.group(0)
+        u16_len = _utf16_len(tag_str)
         entities.append(MessageEntity(
             type=enums.MessageEntityType.HASHTAG,
-            offset=match.start(),
-            length=match.end() - match.start()
+            offset=u16_offset,
+            length=u16_len
         ))
+        u16_offset += u16_len
+        pos = match.end()
     return entities
 
 async def resolve_target_chat(message):
@@ -776,7 +802,7 @@ async def tag_stats_cmd(client, message):
         return await message.reply_text("Login required. Use /login first, since hashtag scanning needs a user account session.")
     status_msg = await message.reply_text("Starting hashtag scan...")
     try:
-        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
+        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True, sleep_threshold=0)
         await acc.connect()
     except Exception as e:
         return await status_msg.edit(f"Login session failed: {e}")
@@ -794,16 +820,28 @@ async def tag_stats_cmd(client, message):
     posts, unique_count = build_tag_posts(tag_counter)
     sent_ids = []
     for i, post_text in enumerate(posts):
+        if batch_temp.TAGSTATS_CANCEL.get(user_id):
+            break
         header = f"Tag Stats ({i+1}/{len(posts)})\n\n"
         full_text = header + post_text
         entities = build_hashtag_entities(full_text)
-        try:
-            sent = await client.send_message(target_chat_id, full_text, entities=entities)
-            sent_ids.append(sent.id)
-            await asyncio.sleep(1)
-        except Exception as e:
-            logger.error(f"Failed to send tag post: {e}")
+        for _attempt in range(3):
+            try:
+                sent = await client.send_message(target_chat_id, full_text, entities=entities)
+                sent_ids.append(sent.id)
+                break
+            except FloodWait as fw:
+                await asyncio.sleep(int(fw.value) + 1)
+            except Exception as e:
+                logger.error(f"Failed to send tag post: {e}")
+                break
+        await asyncio.sleep(1)
     await db.save_tag_stats(user_id, target_chat_id, sent_ids)
+    if highest_id and hasattr(db, "save_tag_stats_meta"):
+        try:
+            await db.save_tag_stats_meta(user_id, target_chat_id, highest_id, tag_counter)
+        except Exception:
+            pass
     try:
         await status_msg.edit(f"Tag stats posted.\nUnique tags: {unique_count}\nPosts: {len(sent_ids)}")
     except Exception:
@@ -833,49 +871,81 @@ async def tag_stats_refresh_cmd(client, message):
     existing_ids = await db.get_tag_stats(user_id, target_chat_id)
     if not existing_ids:
         return await message.reply_text("No existing tag stats found. Run /tagstats first.")
+    meta = None
+    if hasattr(db, "get_tag_stats_meta"):
+        try:
+            meta = await db.get_tag_stats_meta(user_id, target_chat_id)
+        except Exception:
+            meta = None
+    valid_meta = (
+        isinstance(meta, dict)
+        and isinstance(meta.get("highest_id"), int)
+        and meta["highest_id"] > 0
+        and isinstance(meta.get("counts"), dict)
+    )
+    start_id = (meta["highest_id"] + 1) if valid_meta else 1
     user_data = await db.get_session(user_id)
     if user_data is None:
         return await message.reply_text("Login required. Use /login first, since hashtag scanning needs a user account session.")
     status_msg = await message.reply_text("Refreshing hashtag scan...")
     try:
-        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True)
+        acc = Client("saverestricted", session_string=user_data, api_hash=API_HASH, api_id=API_ID, in_memory=True, sleep_threshold=0)
         await acc.connect()
     except Exception as e:
         return await status_msg.edit(f"Login session failed: {e}")
     batch_temp.TAGSTATS_ACTIVE[user_id] = True
     batch_temp.TAGSTATS_CANCEL[user_id] = False
     try:
-        tag_counter, highest_id = await scan_hashtags(client, acc, target_chat_id, status_msg, user_id=user_id)
+        new_counter, highest_id = await scan_hashtags(client, acc, target_chat_id, status_msg, user_id=user_id, start_id=start_id)
     finally:
         batch_temp.TAGSTATS_ACTIVE[user_id] = False
         await acc.disconnect()
-    if tag_counter is None:
+    if new_counter is None:
         return
+    if valid_meta and start_id > highest_id:
+        try:
+            await status_msg.edit(f"Tag stats already up to date (no new messages since ID {highest_id}).")
+        except Exception:
+            pass
+        return
+    tag_counter = (Counter(meta["counts"]) + new_counter) if valid_meta else new_counter
     if not tag_counter:
         return await status_msg.edit("No hashtags found in this chat.")
     posts, unique_count = build_tag_posts(tag_counter)
     sent_ids = []
     for i, post_text in enumerate(posts):
+        if batch_temp.TAGSTATS_CANCEL.get(user_id):
+            break
         header = f"Tag Stats ({i+1}/{len(posts)})\n\n"
         full_text = header + post_text
         entities = build_hashtag_entities(full_text)
         if i < len(existing_ids):
-            try:
-                await client.edit_message_text(target_chat_id, existing_ids[i], full_text, entities=entities)
-                sent_ids.append(existing_ids[i])
-            except Exception as e:
-                logger.error(f"Failed to edit tag post: {e}")
+            for _attempt in range(3):
+                try:
+                    await client.edit_message_text(target_chat_id, existing_ids[i], full_text, entities=entities)
+                    sent_ids.append(existing_ids[i])
+                    break
+                except FloodWait as fw:
+                    await asyncio.sleep(int(fw.value) + 1)
+                except Exception as e:
+                    logger.error(f"Failed to edit tag post: {e}")
+                    try:
+                        sent = await client.send_message(target_chat_id, full_text, entities=entities)
+                        sent_ids.append(sent.id)
+                    except Exception as e2:
+                        logger.error(f"Failed to send replacement: {e2}")
+                    break
+        else:
+            for _attempt in range(3):
                 try:
                     sent = await client.send_message(target_chat_id, full_text, entities=entities)
                     sent_ids.append(sent.id)
-                except Exception as e2:
-                    logger.error(f"Failed to send replacement: {e2}")
-        else:
-            try:
-                sent = await client.send_message(target_chat_id, full_text, entities=entities)
-                sent_ids.append(sent.id)
-            except Exception as e:
-                logger.error(f"Failed to send new tag post: {e}")
+                    break
+                except FloodWait as fw:
+                    await asyncio.sleep(int(fw.value) + 1)
+                except Exception as e:
+                    logger.error(f"Failed to send new tag post: {e}")
+                    break
         await asyncio.sleep(1)
     if len(existing_ids) > len(posts):
         for stale_id in existing_ids[len(posts):]:
@@ -884,6 +954,11 @@ async def tag_stats_refresh_cmd(client, message):
             except Exception:
                 pass
     await db.save_tag_stats(user_id, target_chat_id, sent_ids)
+    if highest_id and hasattr(db, "save_tag_stats_meta"):
+        try:
+            await db.save_tag_stats_meta(user_id, target_chat_id, highest_id, tag_counter)
+        except Exception:
+            pass
     try:
         await status_msg.edit(f"Tag stats refreshed.\nUnique tags: {unique_count}\nPosts: {len(sent_ids)}")
     except Exception:
@@ -904,7 +979,7 @@ async def remove_from_queue(client: Client, message: Message):
     removed = qlist.pop(pos - 1)
     await message.reply_text(f"<b>Removed from queue:</b>\n<code>{removed['text'][:100]}</code>", parse_mode=enums.ParseMode.HTML)
 
-async def scan_hashtags(client, acc, target_chat_id, status_msg, user_id=None):
+async def scan_hashtags(client, acc, target_chat_id, status_msg, user_id=None, start_id=1):
     try:
         latest = None
         async for m in acc.get_chat_history(target_chat_id, limit=1):
@@ -917,38 +992,94 @@ async def scan_hashtags(client, acc, target_chat_id, status_msg, user_id=None):
         await status_msg.edit(f"Failed to access chat: {e}")
         return None, None
     tag_counter = Counter()
-    all_ids = list(range(1, highest_id + 1))
-    total_chunks = (len(all_ids) + 199) // 200
-    for chunk_idx, chunk_start in enumerate(range(0, len(all_ids), 200), start=1):
-        if user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id):
-            try:
-                await status_msg.edit("Hashtag scan cancelled.")
-            except Exception:
-                pass
-            return None, None
-        chunk = all_ids[chunk_start:chunk_start + 200]
+    if start_id > highest_id:
+        return tag_counter, highest_id
+    total_ids = highest_id - start_id + 1
+    total_chunks = (total_ids + 199) // 200
+    inter_chunk_delay = 1.2 if total_chunks > 10 else 0.5
+    last_edit = 0.0
+    tag_re = re.compile(r"#(\w+)")
+    orig_threshold = getattr(acc, "sleep_threshold", None)
+    try:
         try:
-            await status_msg.edit(f"Scanning chunk {chunk_idx}/{total_chunks}...")
+            acc.sleep_threshold = 0
         except Exception:
             pass
-        try:
-            fetched = await acc.get_messages(target_chat_id, chunk)
-            if fetched:
-                for fm in fetched:
-                    if fm and not fm.empty:
-                        text_content = fm.caption or fm.text or ""
-                        tags = re.findall(r"#(\w+)", text_content)
-                        for t in tags:
-                            tag_counter[t.lower()] += 1
-        except Exception as e:
-            logger.error(f"Tag scan failed: {e}")
-        await asyncio.sleep(2)
-        if user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id):
+        for chunk_idx, chunk_start in enumerate(range(start_id, highest_id + 1, 200), start=1):
+            if user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id):
+                try:
+                    await status_msg.edit("Hashtag scan cancelled.")
+                except Exception:
+                    pass
+                return None, None
+            chunk = list(range(chunk_start, min(chunk_start + 200, highest_id + 1)))
+            now_mono = time.monotonic()
+            if chunk_idx == 1 or chunk_idx == total_chunks or (now_mono - last_edit) >= 4.0:
+                try:
+                    await status_msg.edit(f"Scanning chunk {chunk_idx}/{total_chunks}...\nUnique tags so far: {len(tag_counter)}")
+                    last_edit = now_mono
+                except Exception:
+                    pass
+            fw_attempt = 0
+            to_attempt = 0
+            while True:
+                if user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id):
+                    break
+                try:
+                    fetched = await asyncio.wait_for(acc.get_messages(target_chat_id, chunk), timeout=60)
+                    if fetched:
+                        for fm in fetched:
+                            if fm and not getattr(fm, "empty", False):
+                                text_content = getattr(fm, "caption", None) or getattr(fm, "text", None) or ""
+                                if "#" in text_content:
+                                    for t in tag_re.findall(text_content):
+                                        tag_counter[t.lower()] += 1
+                    break
+                except FloodWait as fw:
+                    fw_attempt += 1
+                    wait_s = int(fw.value) + 1 + (fw_attempt - 1) * 3
+                    inter_chunk_delay = min(5.0, inter_chunk_delay + 1.0)
+                    logger.warning(f"Tag scan FloodWait on chunk {chunk_idx}/{total_chunks}: waiting {wait_s}s (retry {fw_attempt}/5)")
+                    if fw_attempt > 5:
+                        logger.error(f"Tag scan FloodWait retries exhausted on chunk {chunk_idx}/{total_chunks}")
+                        break
+                    try:
+                        await status_msg.edit(f"Tag scan flood wait {wait_s}s...\nChunk {chunk_idx}/{total_chunks} | Tags: {len(tag_counter)}")
+                        last_edit = time.monotonic()
+                    except Exception:
+                        pass
+                    rem = wait_s
+                    while rem > 0 and not (user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id)):
+                        s_step = min(5, rem)
+                        await asyncio.sleep(s_step)
+                        rem -= s_step
+                except (asyncio.TimeoutError, TimeoutError):
+                    to_attempt += 1
+                    if to_attempt > 3:
+                        logger.error(f"Tag scan timeout retries exhausted on chunk {chunk_idx}/{total_chunks}")
+                        break
+                    await asyncio.sleep(2)
+                except Exception as e:
+                    logger.error(f"Tag scan failed on chunk {chunk_idx}/{total_chunks}: {e}")
+                    break
+            if user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id):
+                try:
+                    await status_msg.edit("Hashtag scan cancelled.")
+                except Exception:
+                    pass
+                return None, None
+            if chunk_idx < total_chunks:
+                rem_d = inter_chunk_delay
+                while rem_d > 0 and not (user_id is not None and batch_temp.TAGSTATS_CANCEL.get(user_id)):
+                    s_d = min(1.0, rem_d)
+                    await asyncio.sleep(s_d)
+                    rem_d -= s_d
+    finally:
+        if orig_threshold is not None:
             try:
-                await status_msg.edit("Hashtag scan cancelled.")
+                acc.sleep_threshold = orig_threshold
             except Exception:
                 pass
-            return None, None
     return tag_counter, highest_id
 
 async def settings_panel(client, callback_query):
@@ -1064,6 +1195,7 @@ async def process_single_task(client: Client, message: Message):
         processed_groups = set()
         scan_client = None
         did_scan = False
+        restricted_mode = False
         can_scan = (is_public_link and len(datas) > 3) or (is_private_link and len(datas) > 4 and channel_id is not None)
         if SCAN_ENABLED and can_scan:
             scan_target = datas[3] if is_public_link else channel_id
@@ -1091,10 +1223,15 @@ async def process_single_task(client: Client, message: Message):
                 )
                 batch_temp.IS_BATCH[user_id] = True
                 return
-            all_ids = list(range(fromID, toID + 1))
-            total_chunks = (len(all_ids) + 199) // 200
+            total_ids = toID - fromID + 1
+            total_chunks = (total_ids + 199) // 200
             inter_chunk_delay = 1.5 if total_chunks > 10 else 0.8
             scan_username = None
+            scan_photo = 0
+            scan_video = 0
+            scan_doc = 0
+            scan_text = 0
+            last_scan_edit = 0.0
             orig_scan_threshold = getattr(scan_client, "sleep_threshold", None)
             try:
                 try:
@@ -1109,20 +1246,25 @@ async def process_single_task(client: Client, message: Message):
                         if getattr(chat_obj, "id", None):
                             channel_id = chat_obj.id
                             channel_id_label = channel_id
+                        if getattr(chat_obj, "has_protected_content", False) is True:
+                            restricted_mode = True
                     except Exception as e:
                         logger.warning(f"Could not resolve private chat title for {scan_target}: {e}")
-                for chunk_idx, chunk_start in enumerate(range(0, len(all_ids), 200), start=1):
+                for chunk_idx, chunk_start_id in enumerate(range(fromID, toID + 1, 200), start=1):
                     if batch_temp.IS_BATCH.get(user_id):
                         try:
                             await status_msg.edit("<b>Cancelled during scan.</b>", parse_mode=enums.ParseMode.HTML)
                         except Exception:
                             pass
                         return
-                    chunk = all_ids[chunk_start:chunk_start + 200]
-                    try:
-                        await status_msg.edit(f"<b>Scanning chunk {chunk_idx}/{total_chunks}...</b>\n<b>Found so far:</b> {len(msg_cache)}", parse_mode=enums.ParseMode.HTML)
-                    except Exception:
-                        pass
+                    chunk = list(range(chunk_start_id, min(chunk_start_id + 200, toID + 1)))
+                    now_mono = time.monotonic()
+                    if chunk_idx == 1 or chunk_idx == total_chunks or (now_mono - last_scan_edit) >= 4.0:
+                        try:
+                            await status_msg.edit(f"<b>Scanning chunk {chunk_idx}/{total_chunks}...</b>\n<b>Found so far:</b> {len(msg_cache)}", parse_mode=enums.ParseMode.HTML)
+                            last_scan_edit = now_mono
+                        except Exception:
+                            pass
                     scan_attempt = 0
                     timeout_attempt = 0
                     while True:
@@ -1130,20 +1272,32 @@ async def process_single_task(client: Client, message: Message):
                             break
                         try:
                             fetched = await asyncio.wait_for(scan_client.get_messages(scan_target, chunk), timeout=60)
-                            fetched_ids = set()
+                            by_id = {}
                             if fetched:
                                 for fm in fetched:
                                     if fm and not fm.empty:
-                                        msg_cache[fm.id] = fm
-                                        fetched_ids.add(fm.id)
-                                        mtype = "unknown"
-                                        if fm.photo: mtype = "photo"
-                                        elif fm.video: mtype = "video"
-                                        elif fm.document: mtype = "document"
-                                        elif fm.text: mtype = "text"
-                                        scan_log_lines.append(f"{fm.id}\tVALID\t{mtype}")
+                                        by_id[fm.id] = fm
                             for cid in chunk:
-                                if cid not in fetched_ids:
+                                fm = by_id.get(cid)
+                                if fm is not None:
+                                    meta = _ScanMeta(fm)
+                                    msg_cache[cid] = meta
+                                    if meta.photo:
+                                        scan_photo += 1
+                                        mtype = "photo"
+                                    elif meta.video:
+                                        scan_video += 1
+                                        mtype = "video"
+                                    elif meta.document:
+                                        scan_doc += 1
+                                        mtype = "document"
+                                    elif getattr(fm, "text", None):
+                                        scan_text += 1
+                                        mtype = "text"
+                                    else:
+                                        mtype = "unknown"
+                                    scan_log_lines.append(f"{cid}\tVALID\t{mtype}")
+                                else:
                                     scan_log_lines.append(f"{cid}\tINVALID\tempty_or_missing")
                             break
                         except FloodWait as e:
@@ -1158,6 +1312,7 @@ async def process_single_task(client: Client, message: Message):
                                 break
                             try:
                                 await status_msg.edit(f"<b>Scan flood wait {wait_s}s</b>\n<b>Found so far:</b> {len(msg_cache)}", parse_mode=enums.ParseMode.HTML)
+                                last_scan_edit = time.monotonic()
                             except Exception:
                                 pass
                             rem_wait = wait_s
@@ -1217,23 +1372,20 @@ async def process_single_task(client: Client, message: Message):
                 report_name = channel_title if channel_title else scan_label
             txt_path = f"scan_{report_slug}_{fromID}-{toID}.txt"
             try:
-                scan_log_lines.sort(key=lambda l: int(l.split("\t")[0]))
+                scan_invalid = total_ids - len(msg_cache)
                 with open(txt_path, "w", encoding="utf-8") as f:
-                    scan_photo = sum(1 for m in msg_cache.values() if m.photo)
-                    scan_video = sum(1 for m in msg_cache.values() if m.video)
-                    scan_doc = sum(1 for m in msg_cache.values() if m.document)
-                    scan_text = sum(1 for m in msg_cache.values() if m.text and not (m.photo or m.video or m.document))
-                    scan_invalid = len(all_ids) - len(msg_cache)
                     f.write(f"Channel: {channel_title if channel_title else report_name}\nRange: {fromID}-{toID}\n")
-                    f.write(f"Valid: {len(msg_cache)} / {len(all_ids)}\n")
+                    f.write(f"Valid: {len(msg_cache)} / {total_ids}\n")
                     f.write(f"Photos: {scan_photo}\nVideos: {scan_video}\nDocuments: {scan_doc}\nText: {scan_text}\nInvalid: {scan_invalid}\n\n")
                     f.write("MSG_ID\tSTATUS\tTYPE\n")
                     f.write("\n".join(scan_log_lines))
+                scan_log_lines.clear()
                 if LOG_CHANNEL:
-                    await client.send_document(LOG_CHANNEL, txt_path, caption=f"Scan report: {report_name} ({fromID}-{toID})\nID: {channel_id_label}\nValid: {len(msg_cache)}/{len(all_ids)}\nPhotos: {scan_photo} | Videos: {scan_video} | Docs: {scan_doc}")
+                    await client.send_document(LOG_CHANNEL, txt_path, caption=f"Scan report: {report_name} ({fromID}-{toID})\nID: {channel_id_label}\nValid: {len(msg_cache)}/{total_ids}\nPhotos: {scan_photo} | Videos: {scan_video} | Docs: {scan_doc}")
             except Exception as e:
                 logger.error(f"Failed to send scan report: {e}")
             finally:
+                scan_log_lines.clear()
                 if os.path.exists(txt_path):
                     try:
                         os.remove(txt_path)
@@ -1241,7 +1393,6 @@ async def process_single_task(client: Client, message: Message):
                         pass
         acc = None
         limit_hit = False
-        restricted_mode = False
         priv_copy_enabled = DIRECT_PRIVATE_COPY
         has_custom_opts = False
         try:
