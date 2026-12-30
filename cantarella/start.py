@@ -1801,6 +1801,10 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
     try:
         msg: Message = await acc.get_messages(chat_target, msgid)
     except Exception as e:
+        err_up = str(e).upper()
+        if "ID_INVALID" in err_up or "MESSAGE_NOT_FOUND" in err_up:
+            logger.debug(f"Skipping non-existent message {msgid}: {e}")
+            return (0, 0, 0, 0)
         logger.error(f"Error fetching message: {e}")
         try:
             await client.send_message(message.chat.id, f"Failed to fetch message {msgid}: {e}")
@@ -1809,11 +1813,8 @@ async def handle_restricted_content(client: Client, acc, message: Message, chat_
         return (0, 0, 0, 0)
     if batch_temp.IS_BATCH.get(user_id):
         return (0, 0, 0, 0)
-    if msg.empty:
-        try:
-            await client.send_message(message.chat.id, f"Message {msgid} is empty or restricted (sensitive content?).")
-        except Exception:
-            pass
+    if not msg or getattr(msg, "empty", False):
+        logger.debug(f"Skipping empty or missing message {msgid}")
         return (0, 0, 0, 0)
 
     logger.info(f"DEBUG: msg_id={msg.id} media_group_id={msg.media_group_id}")
